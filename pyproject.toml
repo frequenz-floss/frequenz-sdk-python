@@ -73,7 +73,7 @@ dev-mypy = [
   "mypy == 2.4.1",
   "types-Markdown == 3.11.2.20261029",
   "types-protobuf == 7.35.1.20260906",
-  "types-setuptools == 84.0.0.20261006",
+  "types-setuptools == 84.2.0.20261122",
   # For checking the noxfile, docs/ script, and tests
   "frequenz-sdk[dev-mkdocs,dev-noxfile,dev-pytest]",
 ]
