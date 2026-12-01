@@ -3273,6 +3273,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#frequenz.sdk.timeseries.SourceProperties.current_windows_without_samples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;current_windows_without_samples
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#frequenz.sdk.timeseries.SourceProperties.dropped_samples" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3310,6 +3321,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;sampling_start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#frequenz.sdk.timeseries.SourceProperties.total_windows_without_samples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;total_windows_without_samples
       
     </span>
   </a>
@@ -14040,7 +14062,25 @@ phases.</p>
 <span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-62">62</a></span>
 <span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-63">63</a></span>
 <span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-64">64</a></span>
-<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-65">65</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-38"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-38" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-38"></a><span class="nd">@dataclass</span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-65">65</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-66">66</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-67">67</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-68">68</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-69">69</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-70">70</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-71">71</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-72">72</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-73">73</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-74">74</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-75">75</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-76">76</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-77">77</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-78">78</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-79">79</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-80">80</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-81">81</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-82">82</a></span>
+<span class="normal"><a href="#frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-83">83</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-38"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-38" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-38"></a><span class="nd">@dataclass</span>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-39"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-39" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-39"></a><span class="k">class</span><span class="w"> </span><span class="nc">SourceProperties</span><span class="p">:</span>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-40"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-40" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-40"></a><span class="w">    </span><span class="sd">"""Properties of a resampling source."""</span>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-41"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-41" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-41"></a>
@@ -14068,6 +14108,24 @@ phases.</p>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-63"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-63" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-63"></a><span class="sd">    It is updated when resampling, so it doesn't include the samples dropped</span>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-64"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-64" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-64"></a><span class="sd">    since the last resampling.</span>
 </span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-65"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-65" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-65"></a><span class="sd">    """</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-66"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-66" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-66"></a>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-67"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-67" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-67"></a>    <span class="n">total_windows_without_samples</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-68"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-68" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-68"></a><span class="w">    </span><span class="sd">"""The number of resampling windows that had no relevant samples.</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-69"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-69" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-69"></a>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-70"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-70" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-70"></a><span class="sd">    The resampled value of these windows is `None`. The windows before the first</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-71"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-71" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-71"></a><span class="sd">    sample was received are counted too. It is updated when resampling.</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-72"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-72" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-72"></a><span class="sd">    """</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-73"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-73" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-73"></a>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-74"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-74" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-74"></a>    <span class="n">current_windows_without_samples</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-75"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-75" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-75"></a><span class="w">    </span><span class="sd">"""The number of resampling windows without relevant samples in the current gap.</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-76"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-76" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-76"></a>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-77"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-77" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-77"></a><span class="sd">    It is `0` when the last resampled window had relevant samples, so it tells</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-78"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-78" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-78"></a><span class="sd">    whether the timeseries currently has a gap in its data, and for how long. It</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-79"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-79" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-79"></a><span class="sd">    is updated when resampling.</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-80"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-80" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-80"></a>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-81"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-81" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-81"></a><span class="sd">    Resampling functions are only called for windows with relevant samples, so</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-82"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-82" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-82"></a><span class="sd">    they always see `0` here.</span>
+</span><span id="frequenz.sdk.timeseries.SourceProperties--source--__span-0-83"><a id="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-83" name="frequenz.sdk.timeseries.SourceProperties--source--__codelineno-0-83"></a><span class="sd">    """</span>
 </span></code></pre></div></td></tr></table></div>
               </details>
 
@@ -14080,6 +14138,36 @@ phases.</p>
 
 
 <h5 id="frequenz.sdk.timeseries.SourceProperties-attributes">Attributes<a href="#frequenz.sdk.timeseries.SourceProperties-attributes" class="headerlink" title="Permanent link">¤</a></h5>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h6 id="frequenz.sdk.timeseries.SourceProperties.current_windows_without_samples" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">current_windows_without_samples</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#frequenz.sdk.timeseries.SourceProperties.current_windows_without_samples" class="headerlink" title="Permanent link">¤</a></h6>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">current_windows_without_samples</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#int">int</a></span> <span class="o">=</span> <span class="mi">0</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The number of resampling windows without relevant samples in the current gap.</p>
+<p>It is <code>0</code> when the last resampled window had relevant samples, so it tells
+whether the timeseries currently has a gap in its data, and for how long. It
+is updated when resampling.</p>
+<p>Resampling functions are only called for windows with relevant samples, so
+they always see <code>0</code> here.</p>
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-attribute">
 
@@ -14182,6 +14270,33 @@ since the last resampling.</p>
 
         <p>The time when resampling started for this source.</p>
 <p><code>None</code> means it didn't started yet.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h6 id="frequenz.sdk.timeseries.SourceProperties.total_windows_without_samples" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">total_windows_without_samples</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#frequenz.sdk.timeseries.SourceProperties.total_windows_without_samples" class="headerlink" title="Permanent link">¤</a></h6>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">total_windows_without_samples</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#int">int</a></span> <span class="o">=</span> <span class="mi">0</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The number of resampling windows that had no relevant samples.</p>
+<p>The resampled value of these windows is <code>None</code>. The windows before the first
+sample was received are counted too. It is updated when resampling.</p>
 
     </div>
 
