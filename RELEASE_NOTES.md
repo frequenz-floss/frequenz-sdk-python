@@ -14,6 +14,8 @@
 
 - `SourceProperties` has a new `dropped_samples` field, with the number of samples the resampler dropped because its buffer was full.
 
+- `SourceProperties` has new `total_windows_without_samples` and `current_windows_without_samples` fields, with the number of resampling windows without relevant samples in total and in the current gap in the data. They tell how healthy a timeseries is, and whether it is in a gap right now. The windows before the first sample was received are counted too.
+
 ## Bug Fixes
 
 <!-- Here goes notable bug fixes that are worth a special mention or explanation -->
@@ -23,3 +25,5 @@
     - `initial_buffer_len` is the number of samples to receive before estimating the input sampling period.
     - `warn_buffer_len` logs a warning, once per timeseries, when a buffer holds more samples than this after removing old ones.
     - `max_buffer_len` logs an error, once per timeseries, when samples needed to resample may have been dropped because the buffer was full.
+
+- The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
