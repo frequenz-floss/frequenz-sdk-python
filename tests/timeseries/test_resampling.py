@@ -19,6 +19,7 @@ from frequenz.quantities import Quantity
 from frequenz.sdk.timeseries import (
     DEFAULT_BUFFER_LEN_MAX,
     DEFAULT_BUFFER_LEN_WARN,
+    IncompleteWindow,
     ResamplerConfig,
     ResamplerConfig2,
     ResamplerConfig3,
@@ -73,13 +74,15 @@ def _make_config(
 ) -> ResamplerConfig | ResamplerConfig3:
     """Create a configuration for tests shared by all three classes.
 
-    For `ResamplerConfig3`, default to right-closed, right-labelled windows and
-    adapt any custom resampling function from the old signature. The default
+    For `ResamplerConfig3`, default to right-closed, right-labelled windows,
+    resample incomplete first windows like the old classes, and adapt any custom
+    resampling function from the old signature. The default
     `max_data_age_in_periods` still depends on the configuration class.
     """
     if config_class is ResamplerConfig3:
         kwargs.setdefault("closed", WindowSide.RIGHT)
         kwargs.setdefault("label", WindowSide.RIGHT)
+        kwargs.setdefault("first_window", IncompleteWindow.EMIT_PARTIAL)
         if "initial_buffer_len" in kwargs:
             kwargs["input_period_estimation_samples"] = kwargs.pop("initial_buffer_len")
         if "resampling_function" in kwargs:
@@ -126,6 +129,13 @@ async def source_chan() -> AsyncIterator[Broadcast[Sample[Quantity]]]:
     chan = Broadcast[Sample[Quantity]](name="test")
     yield chan
     await chan.aclose()
+
+
+def _resample(helper: _ResamplingHelper, timestamp: datetime) -> Sample[Quantity]:
+    """Resample a window that is sent, so it is not a skipped first window."""
+    sample = helper.resample(timestamp)
+    assert sample is not None, "The window should not be skipped"
+    return sample
 
 
 def as_float_tuple(sample: Sample[Quantity]) -> tuple[datetime, float]:
@@ -277,7 +287,12 @@ async def test_helper_buffer_too_big(
         resampling_period=timedelta(seconds=DEFAULT_BUFFER_LEN_MAX + 2),
         max_data_age_in_periods=1,
     )
-    helper = _ResamplingHelper("test", config)
+    # The first window starts a second before the first sample
+    helper = _ResamplingHelper(
+        "test",
+        config,
+        added_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
 
     for i in range(DEFAULT_BUFFER_LEN_MAX + 1):
         sample = (datetime.now(timezone.utc), i)
@@ -317,8 +332,8 @@ async def test_helper_buffer_bigger_than_warn_len_is_logged_once(
         initial_buffer_len=2,
         warn_buffer_len=4,
     )
-    helper = _ResamplingHelper("test", config)
     start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    helper = _ResamplingHelper("test", config, added_at=start)
 
     for window in range(3):
         for i in range(10):
@@ -351,8 +366,8 @@ async def test_helper_keeps_window_samples_when_next_window_starts(
         closed=WindowSide.LEFT,
         initial_buffer_len=4,
     )
-    helper = _ResamplingHelper("test", config)
     start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    helper = _ResamplingHelper("test", config, added_at=start)
     step = timedelta(seconds=0.25)
 
     def add_samples(first: int, last: int) -> None:
@@ -361,16 +376,16 @@ async def test_helper_keeps_window_samples_when_next_window_starts(
 
     # The first window gives an input period of exactly 0.25 seconds
     add_samples(0, 3)
-    assert helper.resample(start + timedelta(seconds=1)).value == Quantity(1.5)
+    assert _resample(helper, start + timedelta(seconds=1)).value == Quantity(1.5)
     assert helper.source_properties.sampling_period == step
 
     # Sample 8 belongs to the next window, [2, 3), and arrives before the
     # window [1, 2) is resampled.
     add_samples(4, 8)
-    assert helper.resample(start + timedelta(seconds=2)).value == Quantity(5.5)
+    assert _resample(helper, start + timedelta(seconds=2)).value == Quantity(5.5)
 
     add_samples(9, 12)
-    assert helper.resample(start + timedelta(seconds=3)).value == Quantity(9.5)
+    assert _resample(helper, start + timedelta(seconds=3)).value == Quantity(9.5)
     assert helper.source_properties.dropped_samples == 0
 
 
@@ -383,11 +398,11 @@ def _resample_with_max_age(
         resampling_period=timedelta(seconds=1),
         max_data_age_in_periods=max_age,
     )
-    helper = _ResamplingHelper("test", config)
     start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    helper = _ResamplingHelper("test", config, added_at=start)
     for i in range(3):
         helper.add_sample((start + timedelta(seconds=i), float(i)))
-    return helper.resample(start + timedelta(seconds=3))
+    return _resample(helper, start + timedelta(seconds=3))
 
 
 @pytest.mark.parametrize("config_class", _CONFIG_CLASSES)
@@ -422,14 +437,14 @@ async def test_helper_first_window_uses_all_its_samples(
         max_data_age_in_periods=1.0,
         closed=WindowSide.LEFT,
     )
-    helper = _ResamplingHelper("test", config)
     start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    helper = _ResamplingHelper("test", config, added_at=start)
 
     for window in range(3):
         window_start = start + timedelta(seconds=60 * window)
         for i in range(60):
             helper.add_sample((window_start + timedelta(seconds=i), float(i + 1)))
-        resampled = helper.resample(window_start + timedelta(seconds=60))
+        resampled = _resample(helper, window_start + timedelta(seconds=60))
         assert resampled.value == Quantity(30.5), f"window {window}"
     assert helper.source_properties.dropped_samples == 0
 
@@ -510,6 +525,8 @@ async def tick_delay_resampler(
         closed=WindowSide.LEFT,
         label=WindowSide.RIGHT,
         tick_delay=tick_delay,
+        # The timer ticks in 2020, before the timeseries is added
+        first_window=IncompleteWindow.EMIT_PARTIAL,
     )
     resampler = Resampler(config)
 
@@ -645,6 +662,8 @@ async def test_without_tick_delay_late_window_samples_are_missed(
         closed=WindowSide.LEFT,
         label=WindowSide.RIGHT,
         tick_delay=timedelta(0),
+        # The timer ticks in 2020, before the timeseries is added
+        first_window=IncompleteWindow.EMIT_PARTIAL,
     )
     resampler = Resampler(config)
     # pylint: disable=protected-access
@@ -2304,16 +2323,17 @@ async def test_config3_default_mean_includes_older_samples_when_upsampling() -> 
     helper = _ResamplingHelper(
         "test",
         ResamplerConfig3(timedelta(seconds=1), input_period_estimation_samples=2),
+        added_at=start,
     )
 
     helper.add_sample((start, 1.0))
     helper.add_sample((start + timedelta(seconds=3), 4.0))
-    assert helper.resample(start + timedelta(seconds=4)).value == Quantity(4.0)
+    assert _resample(helper, start + timedelta(seconds=4)).value == Quantity(4.0)
     # The input period is estimated from 2 samples in 4 seconds
     assert helper.source_properties.sampling_period == timedelta(seconds=2)
 
     # The window [4, 5) is empty, but the sample at 3 is not older than 2 seconds
-    assert helper.resample(start + timedelta(seconds=5)).value == Quantity(4.0)
+    assert _resample(helper, start + timedelta(seconds=5)).value == Quantity(4.0)
 
 
 async def test_config3_context(
@@ -2349,6 +2369,159 @@ async def test_config3_context(
     assert contexts[0].source_properties is not contexts[1].source_properties
     for channel in channels:
         await channel.aclose()
+
+
+_START = datetime(2020, 1, 1, tzinfo=timezone.utc)
+"""The start of the first window in tests of incomplete first windows."""
+
+
+def _s(seconds: float) -> datetime:
+    """Return the timestamp of a number of seconds after `_START`."""
+    return _START + timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(
+    "first_window, expected",
+    [
+        (IncompleteWindow.SKIP, None),
+        (IncompleteWindow.EMIT_NONE, Sample(_START, None)),
+        (IncompleteWindow.EMIT_PARTIAL, Sample(_START, Quantity(1.5))),
+    ],
+)
+async def test_helper_incomplete_first_window(
+    first_window: IncompleteWindow, expected: Sample[Quantity] | None
+) -> None:
+    """Test a first window that starts before the timeseries was added."""
+    helper = _ResamplingHelper(
+        "test",
+        ResamplerConfig3(timedelta(seconds=1), first_window=first_window),
+        added_at=_s(0.5),
+    )
+
+    helper.add_sample((_s(0.5), 1.0))
+    helper.add_sample((_s(0.75), 2.0))
+    assert helper.resample(_s(1)) == expected
+
+    # The next window is complete
+    helper.add_sample((_s(1), 3.0))
+    helper.add_sample((_s(1.5), 4.0))
+    assert helper.resample(_s(2)) == Sample(_s(1), Quantity(3.5))
+
+
+@pytest.mark.parametrize(
+    "first_window, counted",
+    [
+        (IncompleteWindow.SKIP, False),
+        (IncompleteWindow.EMIT_NONE, False),
+        (IncompleteWindow.EMIT_PARTIAL, True),
+    ],
+)
+async def test_helper_empty_incomplete_first_window_is_not_a_gap(
+    first_window: IncompleteWindow,
+    counted: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test an incomplete first window without samples is only a gap if resampled."""
+    helper = _ResamplingHelper(
+        "test",
+        ResamplerConfig3(timedelta(seconds=1), first_window=first_window),
+        added_at=_s(0.5),
+    )
+    props = helper.source_properties
+
+    _ = helper.resample(_s(1))
+    assert props.total_windows_without_samples == int(counted)
+    assert props.current_windows_without_samples == int(counted)
+    logged = _filter_logs(caplog.record_tuples, logger_level=logging.WARNING)
+    assert len(logged) == int(counted)
+
+    # The next window is complete, so it is a gap
+    assert helper.resample(_s(2)) == Sample(_s(1), None)
+    assert props.total_windows_without_samples == int(counted) + 1
+    assert props.current_windows_without_samples == int(counted) + 1
+
+
+@pytest.mark.parametrize(
+    "added_at_s, skipped",
+    [
+        (0.0, False),
+        (0.5, True),
+        # The window ended when the timeseries was added, but it is resampled
+        # later, for example because of `tick_delay`.
+        (1.0, True),
+        (1.5, True),
+    ],
+)
+async def test_helper_incomplete_first_window_starts_before_added(
+    added_at_s: float, skipped: bool
+) -> None:
+    """Test a first window is incomplete only if it starts before the timeseries was added."""
+    helper = _ResamplingHelper(
+        "test", ResamplerConfig3(timedelta(seconds=1)), added_at=_s(added_at_s)
+    )
+
+    helper.add_sample((_s(0.5), 1.0))
+    expected = None if skipped else Sample(_START, Quantity(1.0))
+    assert helper.resample(_s(1)) == expected
+
+
+async def test_helper_incomplete_first_window_checked_until_first_complete() -> None:
+    """Test windows are not checked anymore after the first complete window.
+
+    Otherwise, if the wall clock goes back, windows before the time the
+    timeseries was added would be skipped again.
+    """
+    helper = _ResamplingHelper(
+        "test", ResamplerConfig3(timedelta(seconds=1)), added_at=_s(0.5)
+    )
+    helper.add_sample((_s(0.5), 1.0))
+    assert helper.resample(_s(1)) is None
+    assert helper.resample(_s(2)) == Sample(_s(1), None)
+    # The wall clock went back
+    assert helper.resample(_s(1)) == Sample(_START, Quantity(1.0))
+
+
+@pytest.mark.parametrize(
+    "first_window, expected_values",
+    [
+        (IncompleteWindow.SKIP, []),
+        (IncompleteWindow.EMIT_NONE, [None]),
+        (IncompleteWindow.EMIT_PARTIAL, [Quantity(5.0)]),
+    ],
+)
+async def test_config3_timeseries_added_in_the_middle_of_a_window(
+    first_window: IncompleteWindow,
+    expected_values: list[Quantity | None],
+    fake_time: time_machine.Coordinates,
+    source_chan: Broadcast[Sample[Quantity]],
+) -> None:
+    """Test a timeseries added in the middle of a window after the resampler started."""
+    timestamp = datetime.now(timezone.utc)
+    period = timedelta(seconds=2)
+    resampler = Resampler(ResamplerConfig3(period, first_window=first_window))
+    await _advance_time(fake_time, 1)
+
+    sink_mock = AsyncMock(spec=Sink, return_value=True)
+    resampler.add_timeseries("test", source_chan.new_receiver(), sink_mock)
+    source_sender = source_chan.new_sender()
+
+    # Window [0, 2): the timeseries was added at 1
+    await source_sender.send(Sample(timestamp + timedelta(seconds=1), Quantity(5.0)))
+    await _advance_time(fake_time, 1)
+    await resampler.resample(one_shot=True)
+
+    assert [call.args[0] for call in sink_mock.call_args_list] == [
+        Sample(timestamp, value) for value in expected_values
+    ]
+    sink_mock.reset_mock()
+
+    # Window [2, 4) is complete
+    await source_sender.send(Sample(timestamp + period, Quantity(7.0)))
+    await source_sender.send(Sample(timestamp + timedelta(seconds=3), Quantity(9.0)))
+    await _advance_time(fake_time, period.total_seconds())
+    await resampler.resample(one_shot=True)
+
+    sink_mock.assert_called_once_with(Sample(timestamp + period, Quantity(8.0)))
 
 
 def _get_buffered_samples(resampler: Resampler, source_receiver: Source) -> int:

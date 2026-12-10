@@ -68,7 +68,10 @@ class SourceProperties:
     """The number of resampling windows that had no relevant samples.
 
     The resampled value of these windows is `None`. The windows before the first
-    sample was received are counted too. It is updated when resampling.
+    sample was received are counted too, but an incomplete first window that is
+    not resampled because of
+    [`first_window`][frequenz.sdk.timeseries.ResamplerConfig3.first_window] is
+    not. It is updated when resampling.
     """
 
     current_windows_without_samples: int = 0

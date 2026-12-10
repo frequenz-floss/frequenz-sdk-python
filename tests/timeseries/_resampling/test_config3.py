@@ -14,6 +14,7 @@ from frequenz.sdk.timeseries import (
     DEFAULT_BUFFER_LEN_INIT,
     DEFAULT_BUFFER_LEN_MAX,
     DEFAULT_BUFFER_LEN_WARN,
+    IncompleteWindow,
     ResamplerConfig3,
     ResamplingContext,
     SourceProperties,
@@ -40,6 +41,7 @@ def test_defaults() -> None:
     assert config.max_data_age_in_periods == 1.0
     assert config.closed == WindowSide.LEFT
     assert config.label == WindowSide.LEFT
+    assert config.first_window == IncompleteWindow.SKIP
     assert config.input_period_estimation_samples == DEFAULT_BUFFER_LEN_INIT
     assert config.warn_buffer_len == DEFAULT_BUFFER_LEN_WARN
     assert config.max_buffer_len == DEFAULT_BUFFER_LEN_MAX
@@ -76,6 +78,7 @@ def test_all_fields() -> None:
         max_data_age_in_periods=3,
         closed=WindowSide.RIGHT,
         label=WindowSide.RIGHT,
+        first_window=IncompleteWindow.EMIT_PARTIAL,
         input_period_estimation_samples=2,
         warn_buffer_len=3,
         max_buffer_len=4,
@@ -86,6 +89,7 @@ def test_all_fields() -> None:
     assert config.max_data_age_in_periods == 3
     assert config.closed == WindowSide.RIGHT
     assert config.label == WindowSide.RIGHT
+    assert config.first_window == IncompleteWindow.EMIT_PARTIAL
     assert config.input_period_estimation_samples == 2
     assert config.warn_buffer_len == 3
     assert config.max_buffer_len == 4
