@@ -22,6 +22,7 @@ def nop(  # pylint: disable=unused-argument
 
 def _benchmark_resampling_helper(resamples: int, samples: int) -> None:
     """Benchmark the resampling helper."""
+    now = datetime.now(timezone.utc)
     helper = _ResamplingHelper(
         "benchmark",
         ResamplerConfig3(
@@ -32,8 +33,8 @@ def _benchmark_resampling_helper(resamples: int, samples: int) -> None:
             warn_buffer_len=samples * 3 + 2,
             max_buffer_len=samples * 3 + 3,
         ),
+        added_at=now,
     )
-    now = datetime.now(timezone.utc)
 
     def _do_work() -> None:
         nonlocal now

@@ -14,6 +14,7 @@ from frequenz.sdk.microgrid import latest_window_mean
 from frequenz.sdk.timeseries import (
     ResamplerConfig3,
     ResamplingContext,
+    Sample,
     SourceProperties,
     WindowSide,
 )
@@ -26,6 +27,13 @@ _PERIOD = timedelta(seconds=10)
 def _t(seconds: FloatInt) -> datetime:
     """Return the timestamp of a number of seconds after the test epoch."""
     return _EPOCH + timedelta(seconds=seconds)
+
+
+def _resample(helper: _ResamplingHelper, timestamp: datetime) -> Sample[Quantity]:
+    """Resample a window that is sent, so it is not a skipped first window."""
+    sample = helper.resample(timestamp)
+    assert sample is not None, "The window should not be skipped"
+    return sample
 
 
 def _mean(
@@ -90,12 +98,13 @@ def test_fractional_max_data_age_partial_window() -> None:
             max_data_age_in_periods=1.5,
             resampling_function=latest_window_mean,
         ),
+        added_at=_t(0),
     )
     for t, v in [(2, 100.0), (6, 1.0), (8, 3.0)]:
         helper.add_sample((_t(t), v))
 
     # The current window [10, 20) is empty, and samples older than 5 are dropped
-    assert helper.resample(_t(20)).value == Quantity(2.0)
+    assert _resample(helper, _t(20)).value == Quantity(2.0)
 
 
 def test_upsampling_repeats_last_value() -> None:
@@ -107,15 +116,16 @@ def test_upsampling_repeats_last_value() -> None:
             input_period_estimation_samples=2,
             resampling_function=latest_window_mean,
         ),
+        added_at=_t(0),
     )
 
     helper.add_sample((_t(0), 1.0))
     helper.add_sample((_t(3), 4.0))
-    assert helper.resample(_t(4)).value == Quantity(4.0)
+    assert _resample(helper, _t(4)).value == Quantity(4.0)
     # The input period is estimated from 2 samples in 4 seconds
     assert helper.source_properties.sampling_period == timedelta(seconds=2)
 
-    assert helper.resample(_t(5)).value == Quantity(4.0)
+    assert _resample(helper, _t(5)).value == Quantity(4.0)
 
     helper.add_sample((_t(5), 7.0))
-    assert helper.resample(_t(6)).value == Quantity(7.0)
+    assert _resample(helper, _t(6)).value == Quantity(7.0)
