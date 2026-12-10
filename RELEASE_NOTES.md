@@ -12,7 +12,7 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - `ResamplerConfig` and `ResamplingFunction` are deprecated. Use `ResamplerConfig3` and `ResamplingFunction3` instead. This is not a search and replace:
 
-    - The resampler uses a wall clock timer with `ResamplerConfig3`, so `align_to` moves to `timer_config=WallClockTimerConfig.from_interval(resampling_period, align_to=...)`. The wall clock timer also resamples the incomplete window after a start ([#1472](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1472)), and can skip or repeat timestamps when the wall clock jumps ([#1478](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1478)).
+    - The resampler uses a wall clock timer with `ResamplerConfig3`, so `align_to` moves to `timer_config=WallClockTimerConfig.from_interval(resampling_period, align_to=...)`. The wall clock timer can skip or repeat timestamps when the wall clock jumps ([#1478](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1478)).
     - `ResamplerConfig3` has different defaults, see below.
     - Only `resampling_period` can be passed by position.
     - `initial_buffer_len` is called `input_period_estimation_samples`.
@@ -35,6 +35,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
     )
     ```
 
+- `ResamplerConfig3` doesn't send a value for the first window of a timeseries when the window starts before the timeseries was added to the resampler, as the value would only use part of the samples of the window. This happens when the resampler starts, or a timeseries is added, in the middle of a window, so the first value of a timeseries can come one period later than with the old classes. Pass `first_window=IncompleteWindow.EMIT_PARTIAL` to resample it like the old classes, or `first_window=IncompleteWindow.EMIT_NONE` to send `None` for it.
+
 - Changing `closed` and `label` can break code in subtle ways, without any error:
 
     - Timeseries resampled with different `label` values are off by one period, and with different `closed` values, samples exactly on a window boundary go to different windows. When they are combined, for example in a formula or when the output of a resampler is resampled again (like a `MovingWindow` with its own resampler fed by microgrid data), values from adjacent windows are silently paired. Use the same values for all resamplers whose output is combined, also while migrating only part of an application.
@@ -51,13 +53,15 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - Resampling functions for `ResamplerConfig3` (`ResamplingFunction3`) receive a `ResamplingContext`, with the window being resampled, the configuration and the source properties. Its `window_end` property, and `window_bounds()` and `window_offset()` methods, give the boundaries of the current and previous windows and the window a sample belongs to.
 
+- `ResamplerConfig3.first_window` decides what happens with the first window of a timeseries when it starts before the timeseries was added: it can be skipped (`IncompleteWindow.SKIP`, the default), sent with `None` as value (`IncompleteWindow.EMIT_NONE`) or resampled with the samples received (`IncompleteWindow.EMIT_PARTIAL`) ([#1472](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1472)).
+
 - `microgrid.latest_window_mean()` is a resampling function that averages the samples in the newest window that has any. Older windows are only used when newer ones are empty, so short gaps in the data and devices that send data less often than the resampling period don't produce `None` values, as long as some samples are not older than `max_data_age_in_periods`.
 
 - `microgrid.EXAMPLE_RESAMPLER_CONFIG` is a resampler configuration for examples and quick experiments. Applications that control a microgrid can use it as a baseline for their own configuration: it uses `microgrid.latest_window_mean()` with a `max_data_age_in_periods` of 3, and its documentation explains why.
 
 - `SourceProperties` has a new `dropped_samples` field, with the number of samples the resampler dropped because its buffer was full.
 
-- `SourceProperties` has new `total_windows_without_samples` and `current_windows_without_samples` fields, with the number of resampling windows without relevant samples in total and in the current gap in the data. They tell how healthy a timeseries is, and whether it is in a gap right now. The windows before the first sample was received are counted too.
+- `SourceProperties` has new `total_windows_without_samples` and `current_windows_without_samples` fields, with the number of resampling windows without relevant samples in total and in the current gap in the data. They tell how healthy a timeseries is, and whether it is in a gap right now. The windows before the first sample was received are counted too, but an incomplete first window that is skipped or sent as `None` because of `ResamplerConfig3.first_window` is not.
 
 ## Bug Fixes
 
