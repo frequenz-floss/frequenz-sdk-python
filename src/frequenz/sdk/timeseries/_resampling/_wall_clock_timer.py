@@ -20,6 +20,7 @@ from typing_extensions import override
 _logger = logging.getLogger(__name__)
 
 _TD_ZERO = timedelta()
+_MAX_SLEEP_CAP = timedelta(seconds=1)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -86,6 +87,13 @@ class WallClockTimerConfig:
     time jumps.
     """
 
+    max_sleep: timedelta | None = None
+    """The longest sleep the timer requests before checking the wall clock again.
+
+    This must be positive or `None` for no limit. Shorter sleeps let the timer react
+    sooner to clock jumps, but wake up more often when the interval is long.
+    """
+
     def __post_init__(self) -> None:
         """Check that config values are valid.
 
@@ -125,6 +133,10 @@ class WallClockTimerConfig:
                 "wall_clock_jump_threshold should be positive or None, not "
                 f"{self.wall_clock_jump_threshold!r}"
             )
+        if not _is_strictly_positive_or_none(self.max_sleep):
+            raise ValueError(
+                f"max_sleep should be positive or None, not {self.max_sleep!r}"
+            )
 
     @classmethod
     def from_interval(  # pylint: disable=too-many-arguments
@@ -135,6 +147,7 @@ class WallClockTimerConfig:
         async_drift_tolerance_factor: float = 0.1,
         wall_clock_drift_tolerance_factor: float = 0.1,
         wall_clock_jump_threshold_factor: float = 1.0,
+        max_sleep_factor: float | int = 0.1,
     ) -> Self:
         """Create a timer configuration based on an interval.
 
@@ -159,6 +172,9 @@ class WallClockTimerConfig:
                 `interval * this_factor`. See the
                 [`WallClockTimer`][frequenz.sdk.timeseries.WallClockTimer] documentation
                 for details.
+            max_sleep_factor: The maximum duration of a single sleep relative to the
+                interval. Must be positive and finite. The resulting limit is capped
+                at one second and rounded up to one microsecond if it rounds to zero.
 
         Returns:
             The created timer configuration.
@@ -168,12 +184,24 @@ class WallClockTimerConfig:
         """
         if interval <= _TD_ZERO:
             raise ValueError(f"interval must be bigger than 0, not {interval!r}")
+        if not math.isfinite(max_sleep_factor) or max_sleep_factor <= 0:
+            raise ValueError(
+                f"max_sleep_factor must be positive and finite, not {max_sleep_factor!r}"
+            )
+
+        # Check the cap before multiplying to keep the result within timedelta's range.
+        max_sleep = (
+            _MAX_SLEEP_CAP
+            if max_sleep_factor >= _MAX_SLEEP_CAP / interval
+            else max(interval * max_sleep_factor, timedelta.resolution)
+        )
 
         return cls(
             align_to=align_to,
             wall_clock_drift_tolerance_factor=wall_clock_drift_tolerance_factor,
             async_drift_tolerance=interval * async_drift_tolerance_factor,
             wall_clock_jump_threshold=interval * wall_clock_jump_threshold_factor,
+            max_sleep=max_sleep,
         )
 
 
@@ -303,9 +331,12 @@ class TickInfo:
     sleep_infos: Sequence[ClocksInfo]
     """The information about every sleep performed to trigger this tick.
 
-    If the timer didn't have do to a [`sleep()`][asyncio.sleep] to trigger the tick
+    If the timer didn't have to [`sleep()`][asyncio.sleep] to trigger the tick
     (i.e. the timer is catching up because there were big drifts in previous ticks),
     this will be empty.
+
+    With synchronized clocks, an interval of 15 minutes and the default timer
+    configuration produce about 900 entries per tick.
     """
 
     @property
@@ -322,8 +353,11 @@ class WallClockTimer(Receiver[TickInfo]):
 
     This timer uses the wall clock to trigger ticks and handles discrepancies between
     the wall clock and monotonic time. The timer sleeps on the monotonic clock for
-    the time left until the next wall clock tick. It checks the wall clock again
-    after each sleep to see if the tick is due.
+    the time left until the next wall clock tick, limited by
+    [`max_sleep`][frequenz.sdk.timeseries.WallClockTimerConfig.max_sleep]. It checks the
+    wall clock again after each sleep to see if the tick is due. While waiting for a
+    tick, this limit controls how long a clock jump can go unnoticed, subject to
+    event loop scheduling delays.
 
     When the wall clock progresses slower than monotonic time, it is referred to as
     *compression* (wall clock time appears in the past relative to monotonic time).
@@ -544,7 +578,8 @@ class WallClockTimer(Receiver[TickInfo]):
         wall_clock_time_to_next_tick = self._next_tick_time - wall_clock_now
 
         # If we didn't reach the tick yet, sleep until we do.
-        # Recheck the time left after each sleep to handle resets and wall clock changes.
+        # Recheck the time left after each sleep because of the sleep limit, resets,
+        # and changes to the wall clock.
         sleeps: list[ClocksInfo] = []
         should_resync: bool = self._should_resync(self._clocks_info)
         while wall_clock_time_to_next_tick > _TD_ZERO:
@@ -737,7 +772,8 @@ class WallClockTimer(Receiver[TickInfo]):
 
         previous_factor = (
             prev_clocks_info.wall_clock_factor
-            if prev_clocks_info is not None and not self._should_resync(prev_clocks_info)
+            if prev_clocks_info is not None
+            and not self._should_resync(prev_clocks_info)
             else 1.0
         )
         current_factor = new_clocks_info.wall_clock_factor
@@ -749,11 +785,15 @@ class WallClockTimer(Receiver[TickInfo]):
         """Sleep for a given time and return information about the clocks and their drift.
 
         Args:
-            delay: The time left until the next tick, in wall clock time.
+            delay: The time left until the next tick, in wall clock time. The timer
+                sleeps at most
+                [`max_sleep`][frequenz.sdk.timeseries.WallClockTimerConfig.max_sleep].
 
         Returns:
             The information about the clocks and their drift for this sleep.
         """
+        if self._config.max_sleep is not None:
+            delay = min(delay, self._config.max_sleep)
         delay_s = delay.total_seconds()
 
         _logger.debug("_sleep(): Will sleep for %s seconds", delay_s)

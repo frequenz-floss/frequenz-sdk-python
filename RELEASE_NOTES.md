@@ -47,6 +47,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
 
+- By default, `WallClockTimer` limits each requested sleep to one tenth of the interval or one second, whichever is shorter. Set `WallClockTimerConfig.max_sleep` directly or `max_sleep_factor` in `WallClockTimerConfig.from_interval()` to trade fewer wakeups for slower detection. `TickInfo.sleep_infos` still records every sleep, so it can have more entries per tick.
+
 - `ResamplerConfig3` is a new resampler configuration. It always uses the wall clock timer, and has new defaults, see the upgrading notes.
 
 - Resampling functions for `ResamplerConfig3` (`ResamplingFunction3`) receive a `ResamplingContext`, with the window being resampled, the configuration and the source properties. Its `window_end` property, and `window_bounds()` and `window_offset()` methods, give the boundaries of the current and previous windows and the window a sample belongs to.

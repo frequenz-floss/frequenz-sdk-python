@@ -34,6 +34,7 @@ Key aspects of the testing approach:
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from unittest.mock import AsyncMock, call
 
 import async_solipsism
@@ -72,9 +73,7 @@ def event_loop_policy() -> async_solipsism.EventLoopPolicy:
 async def test_ready_called_twice_returns_immediately(time_driver: TimeDriver) -> None:
     """Test that calling ready() twice returns immediately the second time."""
     interval = delta(1.0)
-    timer = WallClockTimer(
-        interval, config=WallClockTimerConfig.from_interval(interval)
-    )
+    timer = WallClockTimer(interval, config=WallClockTimerConfig())
 
     # The first call to ready() will start the timer and wait for the first tick.
     mono_start = mono_now()
@@ -120,8 +119,8 @@ class _TickTestCase:
     """The specifications for the ticks in this test case."""
 
 
-# IMPORTANT: All tests are written for a timer with a 1 second interval and default
-# config. If the default changes, the tests will need to be updated accordingly.
+# These cases control wall clock readings at individual wakeups. They run without
+# a sleep cap so the sleep measurements isolate drift and jump handling.
 @pytest.mark.parametrize(
     "case",
     [
@@ -501,12 +500,10 @@ async def test_ticking(
         logger="frequenz.sdk.timeseries._resampling._wall_clock_timer",
     )
 
-    # IMPORTANT: All test cases are relying on a timer with a 1 second interval and
-    # default config. If the default changes, the tests will need to be updated
-    # accordingly.
     interval = delta(1.0)
     timer = WallClockTimer(
-        interval, config=WallClockTimerConfig.from_interval(interval)
+        interval,
+        config=replace(WallClockTimerConfig.from_interval(interval), max_sleep=None),
     )
 
     for i, tick in enumerate(case.ticks):
@@ -573,8 +570,8 @@ async def test_ticking(
 @pytest.mark.parametrize(
     ("jump_ms", "jump_at_ms", "first_tick_ms", "next_tick_ms"),
     [
-        pytest.param(4000, 300, 500, 1500, id="first-sleep-resync"),
-        pytest.param(800, 300, 1300, 2300, id="first-sleep-no-resync"),
+        pytest.param(4000, 30, 100, 500, id="first-sleep-resync"),
+        pytest.param(800, 30, 1300, 2300, id="first-sleep-no-resync"),
         pytest.param(950, 600, 500, 2450, id="later-sleep-no-resync"),
     ],
 )
@@ -601,6 +598,65 @@ async def test_backward_jump_does_not_cause_oversleep(
     assert mono_now() == pytest.approx(first_tick_ms / 1000)
 
     tick = await timer.receive()
-    assert tick.expected_tick_time == timestamp(2.0 if jump_ms < 1000 else -2.0)
+    assert tick.expected_tick_time == timestamp(2.0 if jump_ms < 1000 else -3.0)
     assert mono_now() == pytest.approx(next_tick_ms / 1000)
     assert tick.expected_tick_time == wall_now()
+
+
+async def test_long_interval_splits_sleep(
+    time_driver: TimeDriver, asyncio_sleep_mock: AsyncMock
+) -> None:
+    """Check that the timer caps each sleep and requests only the time left."""
+    time_driver.datetime_mock.now.side_effect = lambda _: timestamp(mono_now())
+    timer = WallClockTimer(delta(10.5))
+
+    tick = await timer.receive()
+
+    assert tick.expected_tick_time == timestamp(10.5) == wall_now()
+    assert asyncio_sleep_mock.await_args_list == [call(1.0)] * 10 + [call(0.5)]
+    assert len(tick.sleep_infos) == 11
+
+
+async def test_short_sleep_catches_forward_jump_before_tick(
+    time_driver: TimeDriver, asyncio_sleep_mock: AsyncMock
+) -> None:
+    """Check that the timer sees a sub-threshold jump before a tick is due."""
+    offset = delta(0.0)
+
+    def jump_forward() -> None:
+        nonlocal offset
+        offset += delta(0.5)
+
+    time_driver.datetime_mock.now.side_effect = lambda _: timestamp(mono_now()) + offset
+    interval = delta(1.0)
+    config = WallClockTimerConfig.from_interval(interval, max_sleep_factor=0.25)
+    timer = WallClockTimer(interval, config)
+    time_driver.loop.call_at(0.1, jump_forward)
+
+    tick = await timer.receive()
+
+    assert mono_now() == pytest.approx(0.5)
+    assert tick.expected_tick_time == timestamp(1.0) == wall_now()
+    assert asyncio_sleep_mock.await_args_list == [call(0.25), call(0.25)]
+
+
+async def test_long_interval_resyncs_after_first_sleep_with_jump(
+    time_driver: TimeDriver, asyncio_sleep_mock: AsyncMock
+) -> None:
+    """Check that a clock jump during a long wait triggers an early resync."""
+    offset = delta(60.0)
+
+    def jump_back() -> None:
+        nonlocal offset
+        offset -= delta(3600.0)
+
+    time_driver.datetime_mock.now.side_effect = lambda _: timestamp(mono_now()) + offset
+    timer = WallClockTimer(delta(900.0))
+    time_driver.loop.call_at(0.3, jump_back)
+
+    tick = await timer.receive()
+
+    assert tick.expected_tick_time == timestamp(900.0)
+    assert timer.next_tick_time == timestamp(-2700.0)
+    assert mono_now() == pytest.approx(1.0)
+    asyncio_sleep_mock.assert_awaited_once_with(1.0)
