@@ -51,6 +51,23 @@ class WindowSide(Enum):
     """The right side of the resampling window."""
 
 
+class IncompleteWindow(Enum):
+    """What to do with a resampling window the resampler only saw part of.
+
+    The value of such a window would only use the samples received in the part
+    the resampler saw, but it would look like the value of a full window.
+    """
+
+    SKIP = "skip"
+    """Don't send a value for the window."""
+
+    EMIT_NONE = "emit_none"
+    """Send a sample with `None` as value, so a value is sent for every window."""
+
+    EMIT_PARTIAL = "emit_partial"
+    """Resample the window with the samples received, as if it was complete."""
+
+
 @deprecated(
     "frequenz.sdk.timeseries.ResamplingFunction is deprecated. "
     "Use frequenz.sdk.timeseries.ResamplingFunction3 instead, which receives a "
@@ -735,19 +752,11 @@ class ResamplerConfig3:
         [`tick_delay`][frequenz.sdk.timeseries.ResamplerConfig3.tick_delay] can
         reduce this.
 
-    Warning: Limitations
+    Warning: Limitation
         The resampler currently expects the samples of each timeseries to arrive
         in timestamp order. Samples that arrive out of order can be wrongly left
         out of or included in a window. See
         [frequenz-sdk-python#47](https://github.com/frequenz-floss/frequenz-sdk-python/issues/47).
-
-        When the resampler starts in the middle of a window, that first window is
-        resampled with only the samples received since the start, but its value
-        looks like the value of a full window. With the default `label`, it is
-        even labelled with a time before the start: with a 15-minute resampling
-        period, a resampler started at 10:12 sends a first value labelled 10:00,
-        with only 3 minutes of data. See
-        [frequenz-sdk-python#1472](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1472).
     """
 
     resampling_period: timedelta
@@ -827,6 +836,31 @@ class ResamplerConfig3:
     Resampled values are sent at the end of their window, or later with
     `tick_delay`, so with `WindowSide.LEFT` the timestamp of a value is at least
     one period older than the time it is sent.
+    """
+
+    first_window: IncompleteWindow = IncompleteWindow.SKIP
+    """What to do with the first window of a timeseries when it is incomplete.
+
+    The first window of a timeseries is incomplete when it starts before the
+    timeseries was added to the resampler, which happens when the resampler
+    starts, or the timeseries is added, in the middle of a window. Its value
+    would only use part of its samples, but would look like the value of a full
+    window: with a 15-minute resampling period and the default `label`, a
+    timeseries added at 10:12 would get a value labelled 10:00, with 3 minutes
+    of data.
+
+    By default, no value is sent for it. A skipped window, or one sent with
+    `None` as value, is not counted in the
+    [`total_windows_without_samples`][frequenz.sdk.timeseries.SourceProperties.total_windows_without_samples]
+    and
+    [`current_windows_without_samples`][frequenz.sdk.timeseries.SourceProperties.current_windows_without_samples]
+    of the timeseries, as it is not a gap in the data.
+
+    Only the window is checked, not the look-back of
+    [`max_data_age_in_periods`][frequenz.sdk.timeseries.ResamplerConfig3.max_data_age_in_periods],
+    so when it is bigger than 1.0, or when upsampling, the first values after
+    the incomplete window can still have fewer samples from previous windows
+    than later values.
     """
 
     input_period_estimation_samples: int = DEFAULT_BUFFER_LEN_INIT
