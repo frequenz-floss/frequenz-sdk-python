@@ -72,3 +72,5 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- The wall clock timer, used by the resampler with `ResamplerConfig2` and `ResamplerConfig3`, no longer sleeps much longer than needed after a backward clock jump and then sends all the missed ticks at once. For example, with 15-minute windows, a 1-hour jump back during the first sleep could stop resampling for 2.5 hours. The timer now ignores a measured wall clock factor if it differs from 1.0 by more than `wall_clock_drift_tolerance_factor`, and keeps using the previous factor. If the tolerance is `None`, the timer uses 0.1 without logging drift warnings ([#1510](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1510)).
