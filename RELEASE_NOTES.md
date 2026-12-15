@@ -63,6 +63,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 <!-- Here goes notable bug fixes that are worth a special mention or explanation -->
 
+- `WallClockTimer` no longer multiplies sleep times by the measured wall clock factor. A backward clock jump can delay a tick until its scheduled wall clock time, or trigger a resync if it exceeds the jump threshold. It no longer makes the timer oversleep for several intervals and then deliver the missed ticks in a burst ([#1510](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1510)).
+
 - The resampler no longer drops samples a window needs before its buffer holds `max_buffer_len` samples. This happened to the first windows after a start, which were resampled using only the last `initial_buffer_len` samples ([#1471](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1471)), and to any window when a sample of the next window arrived before the window was resampled, for example because of `tick_delay`. Old samples are now removed when resampling, so the buffer only drops samples when it is full. Until the input sampling period is estimated, old samples are not removed, so the buffer can grow up to `max_buffer_len` samples. Because of this, these settings mean something slightly different now:
 
     - `initial_buffer_len` is the number of samples to receive before estimating the input sampling period.

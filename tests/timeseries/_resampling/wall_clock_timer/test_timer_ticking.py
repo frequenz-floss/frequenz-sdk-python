@@ -28,7 +28,7 @@ Key aspects of the testing approach:
   like "constant forward drift" or "backward jump". For each tick within the
   scenario, a `_TickSpec` defines the expected `TickInfo` and any wall clock
   adjustments to be made. This allows for precise testing of the timer's logic
-  for drift compensation and resynchronization.
+  for checking drift warnings and resynchronization.
 """
 
 import logging
@@ -151,12 +151,8 @@ class _TickTestCase:
                 for i in range(5)
             ],
         ),
-        # The wall clock is slightly ahead of the monotonic clock, but with a
-        # constant drift.  The first tick will be slightly off because of the drift,
-        # the next tick the timer will adjust using a factor due to the drift, but
-        # also account for the drift in the first tick, ending up with a
-        # particularly short sleep time. Afterwards the timer should apply a factor
-        # and always sleep slightly less than the interval to account for the drift.
+        # A faster wall clock puts each wakeup slightly after the tick time. The
+        # following sleep is shorter because there is less wall clock time left.
         _TickTestCase(
             id="constant_forward_drift_within_tolerance",
             ticks=[
@@ -178,132 +174,60 @@ class _TickTestCase:
                         ],
                     ),
                 ),
-                # In the second tick, we expect the timer to detect that drift and
-                # adjust the sleep time accordingly, so it will sleep slightly less
-                # than the interval to account for the drift. It calculates an
-                # adjustment factor of 0.99 seconds but for this tick sleeps even
-                # less, because it also woke up late, so it effectively sleeps
-                # 0.980198 seconds.
-                # We adjust the wall clock time slightly before the timer wakes up
-                # to a perfect multiple of the interval (2.0 seconds) to simulate
-                # that the wall clock drift stays constant (so after the adjustments
-                # the timer could wake up at the desired wall clock time of 2
-                # intervals).
-                _TickSpec(  # Tick 2
-                    wall_clock_adjustments=[Adjustment(0.9, 2.0)],
-                    expected_tick_info=TickInfo(
-                        expected_tick_time=timestamp(2.0),
-                        sleep_infos=[
-                            ClocksInfo(
-                                wall_clock_time=timestamp(2.0),
-                                monotonic_time=1.980198,
-                                wall_clock_elapsed=delta(0.99),
-                                monotonic_elapsed=delta(0.980198),
-                                monotonic_requested_sleep=delta(0.980198),
-                            )
-                        ],
-                    ),
-                ),
-                # For the rest of the ticks, we just expect the timer to always
-                # sleep for the interval * the factor (0.99099 seconds) to account
-                # for the drift, so we adjust the wall clock time to match the
-                # expected wall clock time for each tick at a multiple of the
-                # interval (3.0 seconds, 4.0 seconds, etc.) and verify the timer
-                # reports a constant factor (sleeps always for 0.990099 seconds).
                 *[
-                    _TickSpec(  # Tick 3, 4, ..., 10
-                        wall_clock_adjustments=[Adjustment(0.9, 3.0 + i)],
+                    _TickSpec(  # Tick 2, 3, ..., 10
+                        wall_clock_adjustments=[Adjustment(0.9, 2.01 + i)],
                         expected_tick_info=TickInfo(
-                            expected_tick_time=timestamp(3.0 + i),
+                            expected_tick_time=timestamp(2.0 + i),
                             sleep_infos=[
                                 ClocksInfo(
-                                    wall_clock_time=timestamp(3.0 + i),
-                                    monotonic_time=2.970297 + i * 0.990099,
+                                    wall_clock_time=timestamp(2.01 + i),
+                                    monotonic_time=1.99 + i * 0.99,
                                     wall_clock_elapsed=delta(1.0),
-                                    monotonic_elapsed=delta(0.990099),
-                                    monotonic_requested_sleep=delta(0.990099),
+                                    monotonic_elapsed=delta(0.99),
+                                    monotonic_requested_sleep=delta(0.99),
                                 )
                             ],
                         ),
                     )
-                    for i in range(8)
+                    for i in range(9)
                 ],
             ],
         ),
-        # The wall clock is slightly behind the monotonic clock, but with a
-        # constant drift. The first tick will be slightly off because of the lag,
-        # the next tick the timer will adjust using a factor due to the lag, but
-        # also account for the lag in the first tick, ending up with a
-        # particularly long sleep time. Afterwards the timer should apply a factor
-        # and always sleep slightly more than the interval to account for the lag.
+        # A slower wall clock needs a second sleep to reach each tick. The second
+        # sleep is for the remaining time, without multiplying it by the factor.
         _TickTestCase(
             id="constant_backward_drift_within_tolerance",
             ticks=[
-                # We adjust the wall clock time slightly before the timer wakes up
-                # to a bit less than the interval (0.99 seconds) to simulate a wall
-                # clock backward drift.
-                _TickSpec(  # Tick 1
+                _TickSpec(
                     wall_clock_adjustments=[
-                        Adjustment(0.9, 0.99),
-                        Adjustment(0.105, 1.0),
+                        Adjustment(0.9, 0.99 + i),
+                        Adjustment(0.105, 1.0 + i),
                     ],
                     expected_tick_info=TickInfo(
-                        expected_tick_time=timestamp(1.0),
+                        expected_tick_time=timestamp(1.0 + i),
                         sleep_infos=[
                             ClocksInfo(
-                                wall_clock_time=timestamp(0.99),
-                                monotonic_time=1.0,
+                                wall_clock_time=timestamp(0.99 + i),
+                                monotonic_time=1.0 + i * 1.01,
                                 wall_clock_elapsed=delta(0.99),
                                 monotonic_elapsed=delta(1.0),
                                 monotonic_requested_sleep=delta(1.0),
                             ),
                             ClocksInfo(
-                                wall_clock_time=timestamp(1.0),
-                                monotonic_time=1.010101,
+                                wall_clock_time=timestamp(1.0 + i),
+                                monotonic_time=(i + 1) * 1.01,
                                 wall_clock_elapsed=delta(0.01),
-                                monotonic_elapsed=delta(0.010101),
-                                monotonic_requested_sleep=delta(0.010101),
+                                monotonic_elapsed=delta(0.01),
+                                monotonic_requested_sleep=delta(0.01),
                             ),
                         ],
                     ),
-                ),
-                _TickSpec(  # Tick 2
-                    wall_clock_adjustments=[Adjustment(0.9, 2.0)],
-                    expected_tick_info=TickInfo(
-                        expected_tick_time=timestamp(2.0),
-                        sleep_infos=[
-                            ClocksInfo(
-                                wall_clock_time=timestamp(2.0),
-                                monotonic_time=2.020202,
-                                wall_clock_elapsed=delta(1.0),
-                                monotonic_elapsed=delta(1.010101),
-                                monotonic_requested_sleep=delta(1.010101),
-                            )
-                        ],
-                    ),
-                ),
-                *[
-                    _TickSpec(  # Tick 3, 4, ..., 10
-                        wall_clock_adjustments=[Adjustment(0.9, 3.0 + i)],
-                        expected_tick_info=TickInfo(
-                            expected_tick_time=timestamp(3.0 + i),
-                            sleep_infos=[
-                                ClocksInfo(
-                                    wall_clock_time=timestamp(3.0 + i),
-                                    monotonic_time=3.030303 + i * 1.010101,
-                                    wall_clock_elapsed=delta(1.0),
-                                    monotonic_elapsed=delta(1.010101),
-                                    monotonic_requested_sleep=delta(1.010101),
-                                )
-                            ],
-                        ),
-                    )
-                    for i in range(8)
-                ],
+                )
+                for i in range(10)
             ],
         ),
-        # The wall clock is erratic and drifts forward and backwards but always within
-        # the tolerance drift tolerance.
+        # The drift changes enough to cause warnings, without a resync.
         _TickTestCase(
             id="erratic_drift_without_jumps",
             ticks=[
@@ -325,162 +249,68 @@ class _TickTestCase:
                         ],
                     ),
                 ),
-                # The timer should have adjusted for the forward drift. Now we
-                # introduce a backward drift.
+                # The first sleep leaves the wall clock just short of the tick.
                 _TickSpec(  # Tick 2
                     wall_clock_adjustments=[
                         Adjustment(0.9, 1.99),
-                        # So the timer will need to sleep again to compensate
-                        Adjustment(0.09, 2.07),
+                        Adjustment(0.095, 2.07),
                     ],
                     expected_tick_info=TickInfo(
                         expected_tick_time=timestamp(2.0),
                         sleep_infos=[
                             ClocksInfo(
                                 wall_clock_time=timestamp(1.99),
-                                monotonic_time=1.980198,
+                                monotonic_time=1.99,
                                 wall_clock_elapsed=delta(0.98),
-                                monotonic_elapsed=delta(0.980198),
-                                monotonic_requested_sleep=delta(0.980198),
+                                monotonic_elapsed=delta(0.99),
+                                monotonic_requested_sleep=delta(0.99),
                             ),
                             ClocksInfo(
                                 wall_clock_time=timestamp(2.07),
-                                monotonic_time=1.9902,
+                                monotonic_time=2.0,
                                 wall_clock_elapsed=delta(0.08),
-                                monotonic_elapsed=delta(0.010002),
-                                monotonic_requested_sleep=delta(0.010002),
+                                monotonic_elapsed=delta(0.01),
+                                monotonic_requested_sleep=delta(0.01),
                             ),
                         ],
                     ),
-                    # We get a warning this time because the last time was WAY off,
-                    # it wanted to sleep for 0.01002 seconds but the wall clock
-                    # advanced 0.080000 seconds, so the factor changed too much,
-                    # which should trigger a warning.
-                    # The total difference between the clocks is still way under the
-                    # jump tolerance, so we don't get a resync.
+                    # The factor changed too much during the second sleep, but the
+                    # absolute difference is too small to trigger a resync.
                     expected_warnings=[
                         re.escape(
-                            "The wall clock time drifted too much from the monotonic time. The "
-                            "monotonic time will be adjusted to compensate for this "
-                            "difference. We expected the wall clock time to have advanced "
-                            "(0:00:00.080000), but the monotonic time advanced "
-                            "(0:00:00.010002) [previous_factor=1.00020204"
+                            "The wall clock time drifted too much from the monotonic time. "
+                            "The wall clock advanced 0:00:00.080000 while the monotonic clock "
+                            "advanced 0:00:00.010000 [previous_factor=1.010204"
                         )
                         + r"\d*"
-                        + re.escape(
-                            " current_factor=0.125025, factor_change_absolute_tolerance=0.1]."
-                        ),
+                        + re.escape(", current_factor=0.125, tolerance=0.1]."),
                     ],
                 ),
-                # The timer should have adjusted for the backward drift. Now we
-                # introduce a cumulative backward drift.
-                # The clock adjustment factor is now way off because of the last
-                # small sleep that took too long, so the timer will compensate for
-                # it, and sleep 0.116273 seconds when trying to sleep for 0.93
-                # seconds (3.0 - 2.07).
+                # The clocks agree again. The timer sleeps for all 0.93 seconds
+                # left to the tick, even though the previous factor was far off.
                 _TickSpec(  # Tick 3
-                    wall_clock_adjustments=[
-                        # Start monotonic_time=1.9902
-                        Adjustment(0.11, 2.998),
-                        # monotonic_time=2.1002 (next sleep end at 2.106473)
-                        Adjustment(0.0064, 2.999),
-                        # monotonic_time=2.1066 (next sleep end at 2.106724)
-                        Adjustment(0.0002, 3.0),
-                        # monotonic_time=2.1068 (next sleep end at 2.106975)
-                    ],
+                    wall_clock_adjustments=[Adjustment(0.9, 3.0)],
                     expected_tick_info=TickInfo(
                         expected_tick_time=timestamp(3.0),
                         sleep_infos=[
                             ClocksInfo(
-                                wall_clock_time=timestamp(2.998),
-                                monotonic_time=2.106473,
-                                wall_clock_elapsed=delta(0.928),
-                                monotonic_elapsed=delta(0.116273),
-                                monotonic_requested_sleep=delta(0.116273),
-                            ),
-                            ClocksInfo(
-                                wall_clock_time=timestamp(2.999),
-                                monotonic_time=2.106724,
-                                wall_clock_elapsed=delta(0.001),
-                                monotonic_elapsed=delta(0.000251),
-                                monotonic_requested_sleep=delta(0.000251),
-                            ),
-                            ClocksInfo(
                                 wall_clock_time=timestamp(3.0),
-                                monotonic_time=2.106975,
-                                wall_clock_elapsed=delta(0.001000),
-                                monotonic_elapsed=delta(0.000251),
-                                monotonic_requested_sleep=delta(0.000251),
+                                monotonic_time=2.93,
+                                wall_clock_elapsed=delta(0.93),
+                                monotonic_elapsed=delta(0.93),
+                                monotonic_requested_sleep=delta(0.93),
                             ),
                         ],
                     ),
-                    # Again there is a big difference in the drifts of different sleeps
                     expected_warnings=[
                         re.escape(
-                            "The wall clock time drifted too much from the monotonic time. The "
-                            "monotonic time will be adjusted to compensate for this "
-                            "difference. We expected the wall clock time to have advanced "
-                            "(0:00:00.001000), but the monotonic time advanced "
-                            "(0:00:00.000251) [previous_factor=0.125294"
-                        )
-                        + r"\d*"
-                        + re.escape(
-                            " current_factor=0.251, factor_change_absolute_tolerance=0.1]."
+                            "The wall clock time drifted too much from the monotonic time. "
+                            "The wall clock advanced 0:00:00.930000 while the monotonic clock "
+                            "advanced 0:00:00.930000 [previous_factor=0.125, "
+                            "current_factor=1.0, tolerance=0.1]."
                         ),
                     ],
                 ),
-                # Now it goes back to a forward drift
-                _TickSpec(  # Tick 4
-                    wall_clock_adjustments=[Adjustment(0.2, 4.01)],
-                    expected_tick_info=TickInfo(
-                        expected_tick_time=timestamp(4.0),
-                        sleep_infos=[
-                            ClocksInfo(
-                                wall_clock_time=timestamp(4.01),
-                                monotonic_time=2.3579749,
-                                wall_clock_elapsed=delta(1.01),
-                                monotonic_elapsed=delta(0.251),
-                                monotonic_requested_sleep=delta(0.251),
-                            )
-                        ],
-                    ),
-                ),
-                # And finally it stabilizes to a monotonic clock that is much
-                # faster than the wall clock, so the sleeps are constant but much smaller
-                # than the interval to make up for the drift.
-                _TickSpec(  # Tick 5
-                    wall_clock_adjustments=[Adjustment(0.2, 5.0)],
-                    expected_tick_info=TickInfo(
-                        expected_tick_time=timestamp(5.0),
-                        sleep_infos=[
-                            ClocksInfo(
-                                wall_clock_time=timestamp(5.0),
-                                monotonic_time=2.604005,
-                                wall_clock_elapsed=delta(0.99),
-                                monotonic_elapsed=delta(0.246030),
-                                monotonic_requested_sleep=delta(0.246030),
-                            )
-                        ],
-                    ),
-                ),
-                *[
-                    _TickSpec(  # Tick 6, 7, ..., 10
-                        wall_clock_adjustments=[Adjustment(0.2, 6.0 + i)],
-                        expected_tick_info=TickInfo(
-                            expected_tick_time=timestamp(6.0 + i),
-                            sleep_infos=[
-                                ClocksInfo(
-                                    wall_clock_time=timestamp(6.0 + i),
-                                    monotonic_time=2.852519 + i * 0.248515,
-                                    wall_clock_elapsed=delta(1.0),
-                                    monotonic_elapsed=delta(0.248515),
-                                    monotonic_requested_sleep=delta(0.248515),
-                                )
-                            ],
-                        ),
-                    )
-                    for i in range(5)
-                ],
             ],
         ),
         _TickTestCase(
@@ -504,10 +334,8 @@ class _TickTestCase:
                 ),
                 # The second tick has a forward jump of 1.01 seconds, which is more
                 # than the jump tolerance of 1 second, so we expect a warning and a
-                # resync of the timer to the wall clock.  The clocks info will also
-                # have an override for the wall clock factor to use the previous
-                # one, because the factor will be either extremely low otherwise due
-                # to the jump.
+                # resync of the timer to the wall clock. The clocks info reports
+                # the factor measured during the jump.
                 _TickSpec(  # Tick 2
                     wall_clock_adjustments=[Adjustment(0.9, 3.01)],
                     expected_tick_info=TickInfo(
@@ -519,7 +347,6 @@ class _TickTestCase:
                                 wall_clock_elapsed=delta(2.01),
                                 monotonic_elapsed=delta(1.0),
                                 monotonic_requested_sleep=delta(1.0),
-                                wall_clock_factor=1.0,
                             )
                         ],
                     ),
@@ -603,7 +430,7 @@ class _TickTestCase:
                                 wall_clock_elapsed=delta(-0.1),
                                 monotonic_elapsed=delta(1.0),
                                 monotonic_requested_sleep=delta(1.0),
-                                wall_clock_factor=1.0,
+                                wall_clock_factor=10.0,
                             )
                         ],
                     ),
@@ -741,3 +568,39 @@ async def test_ticking(
 
         asyncio_sleep_mock.reset_mock()
         caplog.clear()
+
+
+@pytest.mark.parametrize(
+    ("jump_ms", "jump_at_ms", "first_tick_ms", "next_tick_ms"),
+    [
+        pytest.param(4000, 300, 500, 1500, id="first-sleep-resync"),
+        pytest.param(800, 300, 1300, 2300, id="first-sleep-no-resync"),
+        pytest.param(950, 600, 500, 2450, id="later-sleep-no-resync"),
+    ],
+)
+async def test_backward_jump_does_not_cause_oversleep(
+    jump_ms: int,
+    jump_at_ms: int,
+    first_tick_ms: int,
+    next_tick_ms: int,
+    time_driver: TimeDriver,
+) -> None:
+    """Check when consecutive ticks arrive after a backward jump."""
+    offset = delta(0.5)
+
+    def jump_back() -> None:
+        nonlocal offset
+        offset -= delta(jump_ms / 1000)
+
+    time_driver.datetime_mock.now.side_effect = lambda _: timestamp(mono_now()) + offset
+    timer = WallClockTimer(delta(1.0))
+    time_driver.loop.call_at(jump_at_ms / 1000, jump_back)
+
+    tick = await timer.receive()
+    assert tick.expected_tick_time == timestamp(1.0)
+    assert mono_now() == pytest.approx(first_tick_ms / 1000)
+
+    tick = await timer.receive()
+    assert tick.expected_tick_time == timestamp(2.0 if jump_ms < 1000 else -2.0)
+    assert mono_now() == pytest.approx(next_tick_ms / 1000)
+    assert tick.expected_tick_time == wall_now()
