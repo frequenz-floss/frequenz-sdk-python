@@ -21,6 +21,23 @@ _logger = logging.getLogger(__name__)
 
 _TD_ZERO = timedelta()
 _MAX_SLEEP_CAP = timedelta(seconds=1)
+_DEFAULT_MAX_SLEEP_FACTOR = 0.1
+
+
+def _calculate_max_sleep(interval: timedelta, factor: float | int) -> timedelta:
+    """Scale the interval and cap the result at one second.
+
+    Args:
+        interval: The positive timer interval.
+        factor: The positive factor to multiply the interval by.
+
+    Returns:
+        The sleep limit, at least one microsecond.
+    """
+    # Check the cap before multiplying to keep the result within timedelta's range.
+    if factor >= _MAX_SLEEP_CAP / interval:
+        return _MAX_SLEEP_CAP
+    return max(interval * factor, timedelta.resolution)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -90,8 +107,10 @@ class WallClockTimerConfig:
     max_sleep: timedelta | None = None
     """The longest sleep the timer requests before checking the wall clock again.
 
-    This must be positive or `None` for no limit. Shorter sleeps let the timer react
-    sooner to clock jumps, but wake up more often when the interval is long.
+    This must be positive or `None` to use one tenth of the timer interval, capped
+    at one second. Shorter sleeps let the timer react sooner to clock jumps, but
+    wake up more often when the interval is long. To avoid splitting a normal
+    interval into several sleeps, set this to the interval or longer.
     """
 
     def __post_init__(self) -> None:
@@ -147,7 +166,7 @@ class WallClockTimerConfig:
         async_drift_tolerance_factor: float = 0.1,
         wall_clock_drift_tolerance_factor: float = 0.1,
         wall_clock_jump_threshold_factor: float = 1.0,
-        max_sleep_factor: float | int = 0.1,
+        max_sleep_factor: float | int = _DEFAULT_MAX_SLEEP_FACTOR,
     ) -> Self:
         """Create a timer configuration based on an interval.
 
@@ -189,19 +208,12 @@ class WallClockTimerConfig:
                 f"max_sleep_factor must be positive and finite, not {max_sleep_factor!r}"
             )
 
-        # Check the cap before multiplying to keep the result within timedelta's range.
-        max_sleep = (
-            _MAX_SLEEP_CAP
-            if max_sleep_factor >= _MAX_SLEEP_CAP / interval
-            else max(interval * max_sleep_factor, timedelta.resolution)
-        )
-
         return cls(
             align_to=align_to,
             wall_clock_drift_tolerance_factor=wall_clock_drift_tolerance_factor,
             async_drift_tolerance=interval * async_drift_tolerance_factor,
             wall_clock_jump_threshold=interval * wall_clock_jump_threshold_factor,
-            max_sleep=max_sleep,
+            max_sleep=_calculate_max_sleep(interval, max_sleep_factor),
         )
 
 
@@ -421,6 +433,11 @@ class WallClockTimer(Receiver[TickInfo]):
 
         self._config = config or WallClockTimerConfig.from_interval(interval)
         """The configuration for this timer."""
+
+        self._max_sleep = self._config.max_sleep or _calculate_max_sleep(
+            interval, _DEFAULT_MAX_SLEEP_FACTOR
+        )
+        """The effective limit on a single sleep."""
 
         self._closed: bool = True
         """Whether the timer was requested to close.
@@ -792,8 +809,7 @@ class WallClockTimer(Receiver[TickInfo]):
         Returns:
             The information about the clocks and their drift for this sleep.
         """
-        if self._config.max_sleep is not None:
-            delay = min(delay, self._config.max_sleep)
+        delay = min(delay, self._max_sleep)
         delay_s = delay.total_seconds()
 
         _logger.debug("_sleep(): Will sleep for %s seconds", delay_s)

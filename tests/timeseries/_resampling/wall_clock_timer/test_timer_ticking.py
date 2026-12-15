@@ -73,7 +73,7 @@ def event_loop_policy() -> async_solipsism.EventLoopPolicy:
 async def test_ready_called_twice_returns_immediately(time_driver: TimeDriver) -> None:
     """Test that calling ready() twice returns immediately the second time."""
     interval = delta(1.0)
-    timer = WallClockTimer(interval, config=WallClockTimerConfig())
+    timer = WallClockTimer(interval, config=WallClockTimerConfig(max_sleep=interval))
 
     # The first call to ready() will start the timer and wait for the first tick.
     mono_start = mono_now()
@@ -119,8 +119,8 @@ class _TickTestCase:
     """The specifications for the ticks in this test case."""
 
 
-# These cases control wall clock readings at individual wakeups. They run without
-# a sleep cap so the sleep measurements isolate drift and jump handling.
+# These cases control wall clock readings at individual wakeups. They use the full
+# interval as the sleep limit so the measurements isolate drift and jump handling.
 @pytest.mark.parametrize(
     "case",
     [
@@ -503,7 +503,9 @@ async def test_ticking(
     interval = delta(1.0)
     timer = WallClockTimer(
         interval,
-        config=replace(WallClockTimerConfig.from_interval(interval), max_sleep=None),
+        config=replace(
+            WallClockTimerConfig.from_interval(interval), max_sleep=interval
+        ),
     )
 
     for i, tick in enumerate(case.ticks):
@@ -603,12 +605,15 @@ async def test_backward_jump_does_not_cause_oversleep(
     assert tick.expected_tick_time == wall_now()
 
 
+@pytest.mark.parametrize("config", [None, WallClockTimerConfig()])
 async def test_long_interval_splits_sleep(
-    time_driver: TimeDriver, asyncio_sleep_mock: AsyncMock
+    config: WallClockTimerConfig | None,
+    time_driver: TimeDriver,
+    asyncio_sleep_mock: AsyncMock,
 ) -> None:
     """Check that the timer caps each sleep and requests only the time left."""
     time_driver.datetime_mock.now.side_effect = lambda _: timestamp(mono_now())
-    timer = WallClockTimer(delta(10.5))
+    timer = WallClockTimer(delta(10.5), config)
 
     tick = await timer.receive()
 

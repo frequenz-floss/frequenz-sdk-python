@@ -47,7 +47,7 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
 
-- By default, `WallClockTimer` limits each requested sleep to one tenth of the interval or one second, whichever is shorter. Set `WallClockTimerConfig.max_sleep` directly or `max_sleep_factor` in `WallClockTimerConfig.from_interval()` to trade fewer wakeups for slower detection. `TickInfo.sleep_infos` still records every sleep, so it can have more entries per tick.
+- By default, `WallClockTimer` limits each requested sleep to one tenth of the interval or one second, whichever is shorter. Set `WallClockTimerConfig.max_sleep` directly or `max_sleep_factor` in `WallClockTimerConfig.from_interval()` to trade fewer wakeups for slower detection. To avoid splitting a normal interval into several sleeps, set `max_sleep` to the interval or longer. `TickInfo.sleep_infos` still records every sleep, so it can have more entries per tick.
 
 - `ResamplerConfig3` is a new resampler configuration. It always uses the wall clock timer, and has new defaults, see the upgrading notes.
 
