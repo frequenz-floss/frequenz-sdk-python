@@ -11,7 +11,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Literal, Self, assert_never
+from typing import Self, assert_never
 
 from frequenz.channels import Receiver, ReceiverStoppedError
 from frequenz.core.datetime import UNIX_EPOCH
@@ -20,6 +20,9 @@ from typing_extensions import override
 _logger = logging.getLogger(__name__)
 
 _TD_ZERO = timedelta()
+
+_FALLBACK_WALL_CLOCK_DRIFT_TOLERANCE_FACTOR = 0.1
+"""The limit on how far a wall clock factor can be from 1.0 by default."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,28 +48,41 @@ class WallClockTimerConfig:
     """
 
     wall_clock_drift_tolerance_factor: float | None = None
-    """The maximum allowed relative difference between the wall clock and monotonic time.
+    """The maximum allowed difference between the measured wall clock factor and 1.0.
 
-    The timer will emit a warning if the relative difference is bigger than this value.
-    If the difference remains constant, the warning will be emitted only once, as the
-    previous drift is taken into account. If there is information on the previous drift,
-    the previous and current factor will be used to determine if a warning should be
-    emitted.
+    After each sleep, the timer measures a new
+    [wall clock factor][frequenz.sdk.timeseries.ClocksInfo.wall_clock_factor] and
+    compares it with 1.0. If the difference exceeds this tolerance, the timer ignores
+    the measurement, keeps using the previous factor, and logs a warning. Comparing
+    with 1.0 prevents a series of small jumps from moving the factor so far from 1.0
+    that the timer would reject normal measurements once the clock stabilizes.
 
-    It must be bigger than 0 or `None`. If `None`, no warnings will be ever emitted.
+    It must be bigger than 0 or `None`. If `None`, the timer uses a tolerance of 0.1
+    and doesn't log drift warnings.
 
     Info:
         The calculation is as follows:
 
         ```py
         tolerance = wall_clock_drift_tolerance_factor
+        limit = 0.1 if tolerance is None else tolerance
         factor = monotonic_elapsed / wall_clock_elapsed
-        previous_factor = previous_monotonic_elapsed / previous_wall_clock_elapsed
-        if abs(factor - previous_factor) > tolerance:
-            emit warning
+        if abs(factor - 1.0) > limit:
+            if tolerance is not None:
+                emit_warning()
+            factor = previous_factor
         ```
 
         If there is no previous information, a `previous_factor` of 1.0 will be used.
+        If `wall_clock_elapsed` is zero or negative, the factor can't be measured, and
+        the previous factor is used too.
+
+    Note:
+        If the wall clock really runs faster or slower than the monotonic clock by more
+        than this tolerance allows, the timer will not adapt to it. When drift warnings
+        are enabled, it logs one after each sleep. If the wall clock is slower, the
+        ticks still happen on time, but the timer needs more sleeps per tick. If the
+        wall clock is faster, the ticks can be late.
     """
 
     wall_clock_jump_threshold: timedelta | None = None
@@ -78,8 +94,10 @@ class WallClockTimerConfig:
     This value determines how big the difference needs to be to be considered a
     jump.
 
-    Smaller values are considered wall clock *expansions* or *compressions* and are
-    always gradually adjusted, instead of triggering a resync.
+    Smaller differences don't trigger a resync. The timer only adjusts for them if the
+    measured factor is within the
+    [`wall_clock_drift_tolerance_factor`][frequenz.sdk.timeseries.WallClockTimerConfig.wall_clock_drift_tolerance_factor]
+    of 1.0.
 
     Must be bigger than 0 or `None`. If `None`, a resync will never be triggered due to
     time jumps.
@@ -149,8 +167,8 @@ class WallClockTimerConfig:
                 `async_drift_tolerance` will be set to `interval * this_factor`.  See
                 the [`WallClockTimer`][frequenz.sdk.timeseries.WallClockTimer]
                 documentation for details.
-            wall_clock_drift_tolerance_factor: The maximum allowed relative difference
-                between the wall clock and monotonic time. See the
+            wall_clock_drift_tolerance_factor: The maximum allowed difference between
+                the measured wall clock factor and 1.0. See the
                 [`WallClockTimer`][frequenz.sdk.timeseries.WallClockTimer] documentation
                 for details.
             wall_clock_jump_threshold_factor: The amount of time that's considered a
@@ -208,9 +226,22 @@ class ClocksInfo:
     clock time compressed compared to the monotonic time (i.e. is more in the past),
     the returned value will be bigger than 1.
 
-    In cases where there are big time jumps this might be overridden by the previous
-    wall clock factor to avoid adjusting by excessive amounts, when the time will
-    resync anyway to catch up.
+    If it is not given, it is calculated from the elapsed times. If the wall clock
+    elapsed time is zero or negative, the wall clock elapsed time is assumed to be one
+    tenth of the monotonic elapsed time, giving a factor of 10.
+
+    The [`WallClockTimer`][frequenz.sdk.timeseries.WallClockTimer] always sets it,
+    and uses the factor of the previous sleep (or 1.0 for the first sleep) instead of
+    the measured one when:
+
+    * the wall clock jumped more than the
+      [`wall_clock_jump_threshold`][frequenz.sdk.timeseries.WallClockTimerConfig.wall_clock_jump_threshold],
+      so the timer will resync anyway;
+    * the wall clock elapsed time is zero or negative, so the factor can't be
+      measured;
+    * the measured factor differs from 1.0 by more than the
+      [`wall_clock_drift_tolerance_factor`][frequenz.sdk.timeseries.WallClockTimerConfig.wall_clock_drift_tolerance_factor]
+      (or 0.1 if it is `None`).
     """
 
     def __post_init__(self) -> None:
@@ -331,10 +362,16 @@ class WallClockTimer(Receiver[TickInfo]):
     When the wall clock progresses slower than monotonic time, it is referred to as
     *compression* (wall clock time appears in the past relative to monotonic time).
     Conversely, when the wall clock progresses faster, it is called *expansion*
-    (wall clock time appears in the future relative to monotonic time). If these
-    differences exceed a configured threshold, a warning is emitted. The threshold
-    is defined by the
-    [`wall_clock_drift_tolerance_factor`][frequenz.sdk.timeseries.WallClockTimerConfig.wall_clock_drift_tolerance_factor].
+    (wall clock time appears in the future relative to monotonic time). The timer
+    measures these differences after each sleep, as a
+    [wall clock factor][frequenz.sdk.timeseries.ClocksInfo.wall_clock_factor], and
+    uses it to adjust the next sleep.
+
+    If the measured factor differs from 1.0 by more than the
+    [`wall_clock_drift_tolerance_factor`][frequenz.sdk.timeseries.WallClockTimerConfig.wall_clock_drift_tolerance_factor]
+    (0.1 if `None`), the timer keeps using the previous factor. A wall clock jump can
+    make the measured factor large enough to delay the next tick. If a sleep is too
+    short, the timer checks the wall clock again and sleeps for the remaining time.
 
     If the difference becomes excessively large, it is treated as a *time jump*.
     Time jumps can occur, for example, when the wall clock is adjusted by NTP after
@@ -567,25 +604,6 @@ class WallClockTimer(Receiver[TickInfo]):
 
             sleeps.append(clocks_info)
 
-            if previous_factor := self._has_drifted_beyond_tolerance(
-                new_clocks_info=clocks_info, prev_clocks_info=prev_clocks_info
-            ):
-                # If we are resyncing we have a different issue, and we are not going to
-                # use the factor to adjust the clock, but will just resync
-                if not should_resync:
-                    _logger.warning(
-                        "The wall clock time drifted too much from the monotonic time. The "
-                        "monotonic time will be adjusted to compensate for this difference. "
-                        "We expected the wall clock time to have advanced (%s), but the "
-                        "monotonic time advanced (%s) [previous_factor=%s "
-                        "current_factor=%s, factor_change_absolute_tolerance=%s].",
-                        clocks_info.wall_clock_elapsed,
-                        clocks_info.monotonic_elapsed,
-                        previous_factor,
-                        clocks_info.wall_clock_factor,
-                        self._config.wall_clock_drift_tolerance_factor,
-                    )
-
             wall_clock_time_to_next_tick = self._next_tick_time - wall_clock_now
 
             # Technically the monotonic drift should always be positive, but we handle
@@ -725,35 +743,71 @@ class WallClockTimer(Receiver[TickInfo]):
 
         self._next_tick_time = now + self._interval - elapsed
 
-    def _has_drifted_beyond_tolerance(
-        self, *, new_clocks_info: ClocksInfo, prev_clocks_info: ClocksInfo | None
-    ) -> float | Literal[False]:
-        """Check if the wall clock drifted beyond the configured tolerance.
+    def _new_wall_clock_factor(
+        self,
+        *,
+        monotonic_elapsed: timedelta,
+        wall_clock_elapsed: timedelta,
+        previous_factor: float,
+    ) -> float:
+        """Return the wall clock factor to use after a sleep.
 
-        This checks the relative difference between the wall clock and monotonic time
-        based on the `wall_clock_drift_tolerance_factor` configuration.
+        The factor is measured as `monotonic_elapsed / wall_clock_elapsed`. If it can't
+        be measured, because the wall clock stayed still or jumped back, or if it
+        differs from 1.0 by more than the
+        `wall_clock_drift_tolerance_factor`, the previous factor is returned instead.
+        If the tolerance is `None`, a limit of
+        `_FALLBACK_WALL_CLOCK_DRIFT_TOLERANCE_FACTOR` is used.
+
+        A warning is logged when the measured factor is ignored, unless the tolerance
+        is `None`.
 
         Args:
-            new_clocks_info: The information about the clocks and their drift from the
-                current sleep.
-            prev_clocks_info: The information about the clocks and their drift from the
-                previous sleep. If `None`, the previous factor will be considered 1.0.
+            monotonic_elapsed: The monotonic time elapsed during the sleep.
+            wall_clock_elapsed: The wall clock time elapsed during the sleep.
+            previous_factor: The wall clock factor used for the sleep.
 
         Returns:
-            The previous wall clock factor if the drift is beyond the tolerance, or
-                `False` if it is not.
+            The wall clock factor to use for the next sleep.
         """
         tolerance = self._config.wall_clock_drift_tolerance_factor
-        if tolerance is None:
-            return False
-
-        previous_factor = (
-            prev_clocks_info.wall_clock_factor if prev_clocks_info else 1.0
+        log = _logger.debug if tolerance is None else _logger.warning
+        limit = (
+            _FALLBACK_WALL_CLOCK_DRIFT_TOLERANCE_FACTOR
+            if tolerance is None
+            else tolerance
         )
-        current_factor = new_clocks_info.wall_clock_factor
-        if abs(current_factor - previous_factor) > tolerance:
+
+        if wall_clock_elapsed <= _TD_ZERO:
+            log(
+                "The wall clock stayed still or jumped back (it advanced %s while the "
+                "monotonic time advanced %s), so the wall clock factor can't be "
+                "measured. The previous factor will still be used to adjust the next "
+                "sleep [previous_factor=%s, tolerance=%s].",
+                wall_clock_elapsed,
+                monotonic_elapsed,
+                previous_factor,
+                tolerance,
+            )
             return previous_factor
-        return False
+
+        measured_factor = monotonic_elapsed / wall_clock_elapsed
+        if abs(measured_factor - 1.0) > limit:
+            log(
+                "The wall clock time drifted too much from the monotonic time. The wall "
+                "clock advanced %s while the monotonic time advanced %s, so the "
+                "measured wall clock factor will be ignored and the previous factor "
+                "will still be used to adjust the next sleep [previous_factor=%s, "
+                "measured_factor=%s, tolerance=%s].",
+                wall_clock_elapsed,
+                monotonic_elapsed,
+                previous_factor,
+                measured_factor,
+                tolerance,
+            )
+            return previous_factor
+
+        return measured_factor
 
     async def _sleep(
         self, delay: timedelta, /, *, prev_clocks_info: ClocksInfo | None
@@ -763,7 +817,10 @@ class WallClockTimer(Receiver[TickInfo]):
         The time to sleep is adjusted based on the previously observed drift between the
         wall clock and monotonic time, if any.
 
-        Also saves the information about the clocks and their drift for the next sleep.
+        The returned information has the wall clock factor to use for the next sleep.
+        It is the factor of `prev_clocks_info` (or 1.0 if there is none) if the wall
+        clock jumped beyond the `wall_clock_jump_threshold`, otherwise it is chosen by
+        `_new_wall_clock_factor()`.
 
         Args:
             delay: The time to sleep. Will be adjusted based on `prev_clocks_info` if
@@ -775,11 +832,13 @@ class WallClockTimer(Receiver[TickInfo]):
         Returns:
             The information about the clocks and their drift for this sleep.
         """
+        previous_factor = 1.0
         if prev_clocks_info is not None:
+            previous_factor = prev_clocks_info.wall_clock_factor
             _logger.debug(
                 "_sleep(): Adjusted original requested delay (%s) with factor %s",
                 delay.total_seconds(),
-                prev_clocks_info.wall_clock_factor,
+                previous_factor,
             )
             delay = prev_clocks_info.wall_clock_to_monotonic(delay)
 
@@ -808,10 +867,15 @@ class WallClockTimer(Receiver[TickInfo]):
             # If we should resync it means there was a big time jump, which should be
             # exceptional (NTP adjusting the clock or something like that), in this case
             # we want to use the previous factor as the current one will be way off.
+            # The resync warning is logged by ready().
             wall_clock_factor=(
-                prev_clocks_info.wall_clock_factor
-                if prev_clocks_info and should_resync
-                else float("nan")  # nan means let ClocksInfo calculate it
+                previous_factor
+                if should_resync
+                else self._new_wall_clock_factor(
+                    monotonic_elapsed=elapsed_monotonic,
+                    wall_clock_elapsed=elapsed_wall_clock,
+                    previous_factor=previous_factor,
+                )
             ),
         )
         _logger.debug(
