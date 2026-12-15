@@ -17,12 +17,13 @@ from .util import approx_time
 
 def test_from_interval_defaults() -> None:
     """Test WallClockTimerConfig.from_interval() with only interval (all defaults)."""
-    interval = timedelta(seconds=10)
+    interval = timedelta(seconds=5)
     config = WallClockTimerConfig.from_interval(interval)
     assert config.align_to == UNIX_EPOCH
-    assert config.async_drift_tolerance == approx_time(timedelta(seconds=1.0))
+    assert config.async_drift_tolerance == approx_time(timedelta(seconds=0.5))
     assert config.wall_clock_drift_tolerance_factor == pytest.approx(0.1)
-    assert config.wall_clock_jump_threshold == approx_time(timedelta(seconds=10.0))
+    assert config.wall_clock_jump_threshold == approx_time(timedelta(seconds=5.0))
+    assert config.max_sleep == timedelta(milliseconds=500)
 
 
 def test_from_interval_all_args() -> None:
@@ -32,17 +33,34 @@ def test_from_interval_all_args() -> None:
     async_factor = 0.2
     wall_factor = 0.3
     jump_factor = 0.4
+    max_sleep_factor = 0.05
     config = WallClockTimerConfig.from_interval(
         interval,
         align_to=align_to,
         async_drift_tolerance_factor=async_factor,
         wall_clock_drift_tolerance_factor=wall_factor,
         wall_clock_jump_threshold_factor=jump_factor,
+        max_sleep_factor=max_sleep_factor,
     )
     assert config.align_to == align_to
     assert config.async_drift_tolerance == approx_time(timedelta(seconds=1.0))
     assert config.wall_clock_drift_tolerance_factor == pytest.approx(0.3)
     assert config.wall_clock_jump_threshold == approx_time(timedelta(seconds=2.0))
+    assert config.max_sleep == timedelta(milliseconds=250)
+
+
+def test_from_interval_caps_max_sleep() -> None:
+    """Test that the derived sleep limit never exceeds one second."""
+    config = WallClockTimerConfig.from_interval(timedelta(minutes=15))
+    assert config.max_sleep == timedelta(seconds=1)
+
+
+def test_from_interval_keeps_max_sleep_positive() -> None:
+    """Test that the derived sleep limit stays positive for tiny intervals."""
+    config = WallClockTimerConfig.from_interval(
+        timedelta.resolution, async_drift_tolerance_factor=1.0
+    )
+    assert config.max_sleep == timedelta.resolution
 
 
 @pytest.mark.parametrize(
@@ -61,6 +79,7 @@ def test_trivial_defaults() -> None:
     assert config.async_drift_tolerance is None
     assert config.wall_clock_drift_tolerance_factor is None
     assert config.wall_clock_jump_threshold is None
+    assert config.max_sleep is None
 
 
 def test_all_valid_arguments() -> None:
@@ -126,6 +145,23 @@ _INVALID_NUMBERS = [
 _INVALID_TIMEDELTAS = [
     *(timedelta(seconds=v) for v in _INVALID_NUMBERS if math.isfinite(v)),
 ]
+
+
+@pytest.mark.parametrize("value", _INVALID_TIMEDELTAS, ids=str)
+def test_invalid_max_sleep(value: timedelta) -> None:
+    """Test that the constructor rejects non-positive sleep limits."""
+    match = rf"^max_sleep should be positive or None, not {re.escape(repr(value))}$"
+    with pytest.raises(ValueError, match=match):
+        WallClockTimerConfig(max_sleep=value)
+
+
+@pytest.mark.parametrize("value", _INVALID_NUMBERS, ids=str)
+def test_invalid_max_sleep_factor(value: float | int) -> None:
+    """Test that the factory rejects non-positive and non-finite sleep factors."""
+    with pytest.raises(
+        ValueError, match=r"^max_sleep_factor must be positive and finite"
+    ):
+        WallClockTimerConfig.from_interval(timedelta(seconds=1), max_sleep_factor=value)
 
 
 @pytest.mark.parametrize("value", _VALID_TIMEDELTAS, ids=str)
