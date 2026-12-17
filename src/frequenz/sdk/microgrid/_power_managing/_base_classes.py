@@ -212,6 +212,28 @@ class DefaultPower(enum.Enum):
     MAX = "max"
     """The default power is the maximum power of the component."""
 
+    def for_bounds(self, lower: Power, upper: Power) -> Power:
+        """Get the default power for the given bounds.
+
+        Args:
+            lower: The lower bound.
+            upper: The upper bound.
+
+        Returns:
+            The lower bound for `MIN` and the upper bound for `MAX`.  For `ZERO`,
+                0 W, even when 0 W is outside the bounds, because components always
+                accept 0 W.
+        """
+        match self:
+            case DefaultPower.ZERO:
+                return Power.zero()
+            case DefaultPower.MIN:
+                return lower
+            case DefaultPower.MAX:
+                return upper
+            case other:
+                typing.assert_never(other)
+
 
 class PowerManagerAlgorithm(enum.Enum):
     """The available algorithms for the power manager."""

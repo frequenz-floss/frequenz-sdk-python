@@ -202,15 +202,7 @@ class Matryoshka(BaseAlgorithm):
             bounds = system_bounds.inclusion_bounds
             if bounds is None:
                 return None
-            match self._default_power:
-                case DefaultPower.MIN:
-                    return bounds.lower
-                case DefaultPower.MAX:
-                    return bounds.upper
-                case DefaultPower.ZERO:
-                    return Power.zero()
-                case other:
-                    typing.assert_never(other)
+            return self._default_power.for_bounds(bounds.lower, bounds.upper)
 
         return target_power
 
