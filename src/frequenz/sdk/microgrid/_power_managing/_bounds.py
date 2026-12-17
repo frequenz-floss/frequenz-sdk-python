@@ -32,6 +32,24 @@ class ExclusionOverlap(enum.Enum):
     """Both bounds are inside the exclusion zone."""
 
 
+def are_inverted(bounds: Bounds[Power | None]) -> bool:
+    """Check if the lower bound is above the upper bound.
+
+    Args:
+        bounds: The bounds to check.
+
+    Returns:
+        Whether the lower bound is above the upper bound by more than a rounding error.
+            Bounds that are open on at least one side are never inverted.
+    """
+    return (
+        bounds.lower is not None
+        and bounds.upper is not None
+        and bounds.lower > bounds.upper
+        and not bounds.lower.isclose(bounds.upper, abs_tol=1e-9)
+    )
+
+
 def check_exclusion_bounds_overlap(
     lower_bound: Power,
     upper_bound: Power,

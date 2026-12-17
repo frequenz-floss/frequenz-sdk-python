@@ -192,6 +192,14 @@ class ShiftingMatryoshka(BaseAlgorithm):
         if top_pri_bounds is not None:
             available_bounds = top_pri_bounds
 
+        # When no proposal has a preferred power, a `MIN` or `MAX` default power is the
+        # target power, within the bounds set by the proposals.  A `ZERO` default keeps
+        # the 0 W target and the system bounds, so that the clamping below doesn't move
+        # it into the bounds set by the proposals.
+        if not allocations and self._default_power is not DefaultPower.ZERO:
+            target_power = self._default_power.for_bounds(lower_bound, upper_bound)
+            available_bounds = Bounds[Power](lower=lower_bound, upper=upper_bound)
+
         # Apply the exclusion bounds to the target power.
         target_power = _get_nearest_possible_power(
             target_power,

@@ -72,3 +72,15 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- When proposals set only bounds and none of them sets a power, the power manager now sends the default power of the components, within those bounds, and reports it as the target power. For example, `await pv_pool.propose_power(None, bounds=Bounds(Power.from_kilowatts(-30), None))` limits the PV inverters to 30 kW of production. Keep sending such a proposal, more than once a minute: the power manager ignores proposals that arrive before the system bounds are known, and drops proposals that are older than 60 seconds.
+
+    If the available powers are all outside the bounds set by the proposals, the power manager sends the closest available power. If only powers inside the exclusion bounds are left, it sends 0 W.
+
+    Before, nothing was sent to PV inverters and EV chargers when proposals set only bounds, so bounds alone did not limit them. Their default power is full power. And when the last proposal that set a power was withdrawn, or at the first update after it expired, the default power was sent without looking at the remaining bounds.
+
+    When the last proposal that sets a power expires, nothing is sent at that moment, as before. If bounds-only proposals remain, the default power is sent at the next update, for example when one of them is sent again or when the system bounds change.
+
+    The default power of batteries and steam boilers is 0 W, and the bounds set by the proposals don't change it. Steam boilers, and batteries that use the Matryoshka algorithm, now get a 0 W request when proposals set only bounds. Before, they got one only when the last proposal that set a power was withdrawn, or at the first update after it expired.
+
+- The Matryoshka algorithm now ignores the bounds of a proposal when the lower bound is above the upper bound, and logs a warning. Before, such bounds could also make it ignore all lower priority proposals.

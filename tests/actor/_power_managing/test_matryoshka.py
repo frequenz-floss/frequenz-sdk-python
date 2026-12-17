@@ -25,13 +25,14 @@ class StatefulTester:
         self,
         batteries: frozenset[ComponentId],
         system_bounds: _base_types.SystemBounds,
+        default_power: DefaultPower = DefaultPower.ZERO,
     ) -> None:
         """Create a new instance of the stateful tester."""
         self._call_count = 0
         self._batteries = batteries
         self._system_bounds = system_bounds
         self.algorithm = Matryoshka(
-            max_proposal_age=timedelta(seconds=60.0), default_power=DefaultPower.ZERO
+            max_proposal_age=timedelta(seconds=60.0), default_power=default_power
         )
 
     def tgt_power(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -523,4 +524,206 @@ async def test_matryoshka_none_proposals() -> None:
         bounds=(20.0, 50.0),
         expected=20.0,
         batteries=overlapping_batteries,
+    )
+
+
+def _system_bounds(
+    lower: float, upper: float, exclusion: tuple[float, float] = (0.0, 0.0)
+) -> _base_types.SystemBounds:
+    return _base_types.SystemBounds(
+        timestamp=datetime.now(tz=timezone.utc),
+        inclusion_bounds=timeseries.Bounds(
+            lower=Power.from_watts(lower), upper=Power.from_watts(upper)
+        ),
+        exclusion_bounds=timeseries.Bounds(
+            lower=Power.from_watts(exclusion[0]), upper=Power.from_watts(exclusion[1])
+        ),
+    )
+
+
+async def test_matryoshka_bounds_only_min_default() -> None:
+    """Without a preferred power, the MIN default power is kept within the bounds."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}), _system_bounds(-100.0, 0.0), DefaultPower.MIN
+    )
+
+    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=-30.0)
+    tester.bounds(priority=4, expected_power=-30.0, expected_bounds=(-30.0, 0.0))
+
+    tester.tgt_power(priority=1, power=-50.0, bounds=(None, None), expected=-30.0)
+    tester.tgt_power(priority=1, power=None, bounds=(None, None), expected=-30.0)
+
+    tester.tgt_power(priority=5, power=None, bounds=(-60.0, -60.0), expected=-60.0)
+    tester.tgt_power(priority=5, power=None, bounds=(-120.0, None), expected=-100.0)
+    tester.tgt_power(priority=5, power=None, bounds=(None, None), expected=-100.0)
+    tester.bounds(priority=4, expected_power=None, expected_bounds=(-100.0, 0.0))
+
+    # With bounds disjoint from the higher priority bounds, the default power is the
+    # closest power that the higher priority bounds allow.
+    tester.tgt_power(priority=5, power=None, bounds=(None, -60.0), expected=-100.0)
+    tester.tgt_power(priority=3, power=None, bounds=(-30.0, None), expected=-60.0)
+    # The disjoint bounds don't narrow the bounds of lower priority actors, and the
+    # proposals of those actors are ignored.
+    tester.bounds(priority=2, expected_power=-60.0, expected_bounds=(-100.0, -60.0))
+    tester.tgt_power(priority=1, power=-80.0, bounds=(None, None), expected=-60.0)
+
+
+async def test_matryoshka_bounds_only_max_default() -> None:
+    """Without a preferred power, the MAX default power is kept within the bounds."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}), _system_bounds(0.0, 200.0), DefaultPower.MAX
+    )
+
+    tester.tgt_power(priority=5, power=None, bounds=(None, 110.0), expected=110.0)
+    tester.tgt_power(priority=5, power=None, bounds=(None, None), expected=200.0)
+
+
+async def test_matryoshka_bounds_only_min_default_with_excl() -> None:
+    """A MIN default in the exclusion bounds moves to their upper edge."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}),
+        _system_bounds(-100.0, 0.0, exclusion=(-40.0, 0.0)),
+        DefaultPower.MIN,
+    )
+
+    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=0.0)
+    tester.tgt_power(priority=5, power=None, bounds=(-60.0, None), expected=-60.0)
+
+
+async def test_matryoshka_bounds_only_within_excl() -> None:
+    """Without a preferred power, 0 W is used if only excluded powers are left."""
+    ev_tester = StatefulTester(
+        frozenset({ComponentId(2)}),
+        _system_bounds(0.0, 220.0, exclusion=(0.0, 41.0)),
+        DefaultPower.MAX,
+    )
+    ev_tester.tgt_power(priority=5, power=None, bounds=(10.0, 20.0), expected=0.0)
+    ev_tester.tgt_power(priority=3, power=None, bounds=(50.0, 100.0), expected=0.0)
+    # The preferred power of a lower priority actor is still used.
+    ev_tester.tgt_power(priority=1, power=80.0, bounds=(None, None), expected=80.0)
+    ev_tester.tgt_power(priority=1, power=None, bounds=(None, None), expected=0.0)
+    # Higher priority bounds that don't overlap these bounds decide the power.
+    ev_tester.tgt_power(priority=7, power=None, bounds=(50.0, 100.0), expected=50.0)
+
+    pv_tester = StatefulTester(
+        frozenset({ComponentId(2)}),
+        _system_bounds(-100.0, 0.0, exclusion=(-40.0, 0.0)),
+        DefaultPower.MIN,
+    )
+    pv_tester.tgt_power(priority=5, power=None, bounds=(-30.0, -10.0), expected=0.0)
+
+
+async def test_matryoshka_bounds_only_outside_system_bounds() -> None:
+    """If the bounds are out of reach, the closest available power is used."""
+    components = frozenset({ComponentId(2)})
+
+    pv_tester = StatefulTester(
+        components, _system_bounds(-100.0, 0.0), DefaultPower.MIN
+    )
+    pv_tester.tgt_power(priority=5, power=None, bounds=(-10.0, None), expected=-10.0)
+    assert pv_tester.algorithm.calculate_target_power(
+        components, None, _system_bounds(-100.0, -20.0)
+    ) == Power.from_watts(-20.0)
+
+    ev_tester = StatefulTester(components, _system_bounds(0.0, 220.0), DefaultPower.MAX)
+    ev_tester.tgt_power(priority=5, power=None, bounds=(None, 10.0), expected=10.0)
+    assert ev_tester.algorithm.calculate_target_power(
+        components, None, _system_bounds(20.0, 220.0)
+    ) == Power.from_watts(20.0)
+
+    # If the closest power is inside the exclusion bounds, 0 W is used, also when a
+    # higher priority actor sets wider bounds.
+    ev_tester = StatefulTester(
+        components,
+        _system_bounds(20.0, 220.0, exclusion=(0.0, 41.0)),
+        DefaultPower.MAX,
+    )
+    ev_tester.tgt_power(priority=5, power=None, bounds=(None, 10.0), expected=0.0)
+    ev_tester.tgt_power(priority=7, power=None, bounds=(None, 200.0), expected=0.0)
+
+
+async def test_matryoshka_warns_once_about_inverted_bounds(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Inverted bounds are logged once, until the actor sends valid bounds."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}), _system_bounds(-100.0, 0.0), DefaultPower.MIN
+    )
+
+    def warnings() -> list[str]:
+        return [msg for msg in caplog.messages if "Ignoring the bounds" in msg]
+
+    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=-30.0)
+    assert not warnings()
+
+    tester.tgt_power(priority=5, power=None, bounds=(-5.0, -10.0), expected=-100.0)
+    tester.tgt_power(priority=5, power=None, bounds=(-5.0, -20.0), expected=-100.0)
+    assert len(warnings()) == 1
+    assert "-5 W to -10 W" in warnings()[0]
+    assert "actor-5" in warnings()[0]
+
+    # Another actor gets its own warning.
+    tester.tgt_power(priority=3, power=None, bounds=(-5.0, -10.0), expected=-100.0)
+    assert len(warnings()) == 2
+
+    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=-30.0)
+    tester.tgt_power(priority=5, power=None, bounds=(-5.0, -10.0), expected=-100.0)
+    assert len(warnings()) == 3
+
+
+@pytest.mark.parametrize("power", [-10000.0, 0.0])
+@pytest.mark.parametrize("own_power", [True, False])
+async def test_matryoshka_almost_equal_bounds(power: float, own_power: bool) -> None:
+    """Bounds that are inverted only by a rounding error still limit the power."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}), _system_bounds(-100000.0, 0.0), DefaultPower.MIN
+    )
+    bounds = (power, power - 1e-11)
+
+    tester.tgt_power(
+        priority=5, power=power if own_power else None, bounds=bounds, expected=power
+    )
+    tester.tgt_power(priority=3, power=-80000.0, bounds=(None, None), expected=power)
+    tester.tgt_power(priority=2, power=None, bounds=(-90000.0, None), expected=power)
+
+
+async def test_matryoshka_inverted_bounds() -> None:
+    """Bounds with the lower bound above the upper bound are ignored."""
+    tester = StatefulTester(
+        frozenset({ComponentId(2)}), _system_bounds(-100.0, 0.0), DefaultPower.MIN
+    )
+
+    tester.tgt_power(priority=5, power=None, bounds=(-5.0, -10.0), expected=-100.0)
+    tester.tgt_power(priority=3, power=None, bounds=(-30.0, None), expected=-30.0)
+    tester.bounds(priority=2, expected_power=-30.0, expected_bounds=(-30.0, 0.0))
+    tester.tgt_power(priority=1, power=-20.0, bounds=(None, None), expected=-20.0)
+
+    # The power of a proposal with such bounds is still used.
+    tester.tgt_power(priority=1, power=-15.0, bounds=(-5.0, -10.0), expected=-15.0)
+
+
+async def test_matryoshka_bounds_only_zero_default() -> None:
+    """Without a preferred power, the ZERO default power is 0 W, even out of bounds."""
+    tester = StatefulTester(frozenset({ComponentId(2)}), _system_bounds(-200.0, 200.0))
+
+    tester.tgt_power(priority=5, power=None, bounds=(20.0, 50.0), expected=0.0)
+    tester.tgt_power(priority=1, power=10.0, bounds=(None, None), expected=20.0)
+    tester.tgt_power(priority=1, power=None, bounds=(None, None), expected=0.0)
+
+
+async def test_matryoshka_bounds_only_no_system_bounds() -> None:
+    """When the system bounds become unavailable, bounds-only proposals get 0 W."""
+    components = frozenset({ComponentId(2)})
+    tester = StatefulTester(components, _system_bounds(-100.0, 0.0), DefaultPower.MIN)
+
+    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=-30.0)
+
+    no_bounds = _base_types.SystemBounds(
+        timestamp=datetime.now(tz=timezone.utc),
+        inclusion_bounds=None,
+        exclusion_bounds=None,
+    )
+    assert (
+        tester.algorithm.calculate_target_power(components, None, no_bounds)
+        == Power.zero()
     )
