@@ -15,6 +15,11 @@ be the closest value to the preferred power that is within the bounds.
 When there is only a single proposal for a set of components, its preferred power would
 be the target power, as long as it falls within the system power bounds for the
 components.
+
+When there are proposals but none of them has a preferred power, the target power is
+the default power of the component category, within the bounds set by the proposals.  A
+default power of 0 W stays 0 W, even when it is outside those bounds.  If the system
+bounds become unavailable while there are proposals, the target power is 0 W.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ class Matryoshka(BaseAlgorithm):
         self,
         proposals: set[Proposal],
         system_bounds: SystemBounds,
-    ) -> Power | None:
+    ) -> Power:
         """Calculate the target power for the given components.
 
         Args:
@@ -118,11 +123,16 @@ class Matryoshka(BaseAlgorithm):
                 is _bounds.ExclusionOverlap.BOTH
             ):
                 continue
-            lower_bound = max(lower_bound, proposal_lower)
-            upper_bound = min(upper_bound, proposal_upper)
+            calc_lower_bound = max(lower_bound, proposal_lower)
+            calc_upper_bound = min(upper_bound, proposal_upper)
+            if calc_lower_bound > calc_upper_bound:
+                break
             lower_bound, upper_bound = _bounds.adjust_exclusion_bounds(
-                lower_bound, upper_bound, exclusion_bounds
+                calc_lower_bound, calc_upper_bound, exclusion_bounds
             )
+
+        if target_power is None:
+            target_power = self._default_power.for_bounds(lower_bound, upper_bound)
 
         return target_power
 
@@ -202,15 +212,7 @@ class Matryoshka(BaseAlgorithm):
             bounds = system_bounds.inclusion_bounds
             if bounds is None:
                 return None
-            match self._default_power:
-                case DefaultPower.MIN:
-                    return bounds.lower
-                case DefaultPower.MAX:
-                    return bounds.upper
-                case DefaultPower.ZERO:
-                    return Power.zero()
-                case other:
-                    typing.assert_never(other)
+            return self._default_power.for_bounds(bounds.lower, bounds.upper)
 
         return target_power
 

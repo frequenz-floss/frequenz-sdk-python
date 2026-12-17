@@ -72,3 +72,9 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- When proposals set only bounds and none of them sets a power, the power manager now sends the default power of the components, within those bounds, and reports it as the target power. For example, after `await pv_pool.propose_power(None, bounds=Bounds(Power.from_kilowatts(-30), None))`, the PV inverters produce at most 30 kW. If the system bounds become unavailable while such proposals remain, the power manager sends 0 W.
+
+    Before, nothing was sent to PV inverters and EV chargers when proposals set only bounds, so bounds alone did not limit them. Their default power is full power. And after the last proposal that set a power was withdrawn or expired, the default power was sent without looking at the remaining bounds.
+
+    The default power of batteries and steam boilers is 0 W, and it stays 0 W, even when it is outside the bounds set by the proposals. Steam boilers, and batteries that use the Matryoshka algorithm, now get a 0 W request when proposals set only bounds. Before, they got one only after the last proposal that set a power was withdrawn or expired.
