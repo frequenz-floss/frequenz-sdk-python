@@ -42,8 +42,12 @@ def event_loop_policy() -> async_solipsism.EventLoopPolicy:
     return async_solipsism.EventLoopPolicy()
 
 
+# Every test runs with each power manager, except where a test sets
+# `allow_overlapping_pools` itself.
 @pytest.fixture
-async def mocks(mocker: MockerFixture) -> AsyncIterator[_Mocks]:
+async def mocks(
+    mocker: MockerFixture, allow_overlapping_pools: bool
+) -> AsyncIterator[_Mocks]:
     """Create the mocks."""
     mockgrid = MockMicrogrid(grid_meter=True)
     mockgrid.add_ev_chargers(4)
@@ -56,10 +60,13 @@ async def mocks(mocker: MockerFixture) -> AsyncIterator[_Mocks]:
         dataclasses.replace(
             microgrid.EXAMPLE_RESAMPLER_CONFIG, resampling_period=timedelta(seconds=0.1)
         ),
+        allow_overlapping_pools=allow_overlapping_pools,
     )
     streamer = MockComponentDataStreamer(mockgrid.mock_client)
 
     dp = cast(_DataPipeline, microgrid._data_pipeline._DATA_PIPELINE)
+    assert dp._allow_overlapping_pools is allow_overlapping_pools
+    assert dp._ev_power_wrapper._allow_overlapping_pools is allow_overlapping_pools
 
     _mocks = _Mocks(
         mockgrid,

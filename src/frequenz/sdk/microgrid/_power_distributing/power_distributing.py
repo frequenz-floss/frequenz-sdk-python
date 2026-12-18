@@ -60,8 +60,9 @@ class PowerDistributingActor(Actor):  # pylint: disable=too-many-instance-attrib
 
     * If there are 2 requests and their set of components is different but they
     overlap (they have at least one common component), then both requests will
-    be processed concurrently. Though, the power manager will make sure this
-    doesn't happen as overlapping component IDs are not possible at the moment.
+    be processed concurrently. Though, the power manager sends requests only for
+    disjoint sets of components.  Only right after a new pool splits a set of
+    components, a request for the old set can still be in progress.
     """
 
     def __init__(  # pylint: disable=too-many-arguments

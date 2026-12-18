@@ -134,14 +134,24 @@ class ComponentPool(ABC, Generic[RefStoreT, ReportT]):
     def power_distribution_results(self) -> ReceiverFetcher[_power_distributing.Result]:
         """Get a receiver to receive power distribution results.
 
+        With the power manager for pools that share components, when other pools
+        share some of the pool's components, the power is set separately for each
+        bucket of components that belong to the same pools, so each result covers one
+        bucket.  See the microgrid module documentation for buckets.
+
         Returns:
-            A receiver that will stream power distribution results for the pool's set of
+            A receiver that will stream power distribution results for the pool's
             components.
         """
+        allow_overlapping_pools = self._pool_ref_store.allow_overlapping_pools
         return MappingReceiverFetcher(
             self._pool_ref_store.power_distribution_results_fetcher,
             lambda recv: recv.filter(
-                lambda x: x.request.component_ids == self._pool_ref_store.component_ids
+                lambda x: (
+                    x.request.component_ids <= self._pool_ref_store.component_ids
+                    if allow_overlapping_pools
+                    else x.request.component_ids == self._pool_ref_store.component_ids
+                )
             ),
         )
 

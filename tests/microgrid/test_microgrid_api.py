@@ -27,7 +27,9 @@ from frequenz.client.microgrid.component import (
     LiIonBattery,
     Meter,
 )
+from pytest_mock import MockerFixture
 
+from frequenz.sdk import microgrid
 from frequenz.sdk.microgrid import ComponentGraphConfig, connection_manager
 
 _MICROGRID_ID = MicrogridId(1)
@@ -314,3 +316,17 @@ class TestMicrogridApi:
 
         assert api.microgrid_id == microgrid.id
         assert api.location == microgrid.location
+
+
+async def test_initialize_passes_allow_overlapping_pools(mocker: MockerFixture) -> None:
+    """`initialize()` passes `allow_overlapping_pools` on to the data pipeline."""
+    mocker.patch.object(microgrid.connection_manager, "initialize")
+    pipeline = mocker.patch.object(
+        microgrid._data_pipeline, "initialize"  # pylint: disable=protected-access
+    )
+    await microgrid.initialize(
+        "grpc://127.0.0.1:10001",
+        microgrid.EXAMPLE_RESAMPLER_CONFIG,
+        allow_overlapping_pools=True,
+    )
+    assert pipeline.call_args.kwargs["allow_overlapping_pools"] is True

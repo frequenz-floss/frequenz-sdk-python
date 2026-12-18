@@ -48,6 +48,7 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
         power_distribution_results_fetcher: ReceiverFetcher[Result],
         min_update_interval: timedelta,
         component_ids: Set[ComponentId] | None = None,
+        allow_overlapping_pools: bool = False,
     ) -> None:
         """Create the class instance.
 
@@ -80,6 +81,8 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
             component_ids: An optional list of component_ids belonging to this pool.  If
                 None or empty, IDs of all components of the components type of this pool
                 in the microgrid will be fetched from the component graph.
+            allow_overlapping_pools: Whether the power manager for pools that share
+                components is used.
         """
         super().__init__(
             channel_registry=channel_registry,
@@ -89,6 +92,7 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
             power_manager_bounds_subs_sender=power_manager_bounds_subscription_sender,
             power_distribution_results_fetcher=power_distribution_results_fetcher,
             component_ids=component_ids,
+            allow_overlapping_pools=allow_overlapping_pools,
         )
 
         self._batteries = self.component_ids

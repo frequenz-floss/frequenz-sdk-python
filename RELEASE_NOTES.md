@@ -51,6 +51,26 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
 
+- A new power manager lets pools that control power share components, for all component categories. For example, a trading actor and a peak shaving actor can each control a pool with the same battery. With the default power manager, proposals for pools that share components are still not supported.
+
+    The new power manager is experimental and off by default. To use it, pass `allow_overlapping_pools=True` to `microgrid.initialize()`.
+
+    It splits the components into buckets of components that belong to exactly the same pools, and spreads each proposal over its pool's buckets. See the microgrid module documentation for the rules.
+
+    With `SHIFTING_MATRYOSHKA`, the default algorithm for batteries, a proposal moves its power first where lower priority proposals want power only in the other direction, and last where any of them want it in the same direction. The highest priority proposal gets as much of its power as its bounds allow, but a lower priority proposal can get less than it could.
+
+    With `SHIFTING_MATRYOSHKA`, higher priority proposals choose their buckets by the direction of the lower ones, so the bounds reported to a lower priority actor cover what it can get whether it proposes positive or negative power, and what its current proposal gets. The power it gets is within those bounds unless another pool has a proposal with the same priority: the bounds for a priority are those before all of its proposals, and that proposal can come first and change the room that is left.
+
+    Proposing exactly a bound doesn't always get it with `SHIFTING_MATRYOSHKA`, mostly when both bounds are on the same side of 0 W.
+
+    With the new power manager:
+
+    - When pools share components, `power_distribution_results` streams the results for each bucket, a subset of the pool's components, instead of results for the pool's whole set.
+    - A proposal sent before its components have bounds is used once they have, instead of being ignored.
+    - With `SHIFTING_MATRYOSHKA`, the `PowerManager allocations` line lists the buckets whose target power changed, and is logged only when one did, not for status reports.
+
+- Pool reports have a new `allocated_power`, with the total power set for the pool's proposals with the actor's priority. That is the part of the target power that the actor's own proposal gets, unless other actors propose for the same pool with the same priority: then it is the total for all of them. Only the new power manager sets it; with the default power manager it is always `None`.
+
 - `ResamplerConfig3` is a new resampler configuration. It always uses the wall clock timer, and has new defaults, see the upgrading notes.
 
 - Resampling functions for `ResamplerConfig3` (`ResamplingFunction3`) receive a `ResamplingContext`, with the window being resampled, the configuration and the source properties. Its `window_end` property, and `window_bounds()` and `window_offset()` methods, give the boundaries of the current and previous windows and the window a sample belongs to.

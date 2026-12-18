@@ -10,6 +10,7 @@ ResamplingActor.
 
 from __future__ import annotations
 
+import collections
 import logging
 import typing
 import uuid
@@ -47,6 +48,7 @@ if typing.TYPE_CHECKING:
     from ..timeseries.battery_pool._battery_pool_reference_store import (
         BatteryPoolReferenceStore,
     )
+    from ..timeseries.component_pool._component_pool import ComponentPool
     from ..timeseries.component_pool._component_pool_reference_store import (
         ComponentPoolReferenceStore,
     )
@@ -100,6 +102,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
         resampler_config: ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig,
         api_power_request_timeout: timedelta = timedelta(seconds=5.0),
         battery_power_manager_algorithm: PowerManagerAlgorithm = PowerManagerAlgorithm.SHIFTING_MATRYOSHKA,  # noqa: E501
+        allow_overlapping_pools: bool = False,
     ) -> None:
         """Create a `DataPipeline` instance.
 
@@ -109,6 +112,8 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                 the microgrid API.
             battery_power_manager_algorithm: The power manager algorithm to use for
                 batteries.
+            allow_overlapping_pools: Whether to use the power manager for pools that
+                share components.
         """
         self._resampler_config: (
             ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig
@@ -121,12 +126,14 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
         self._data_sourcing_actor: _ActorInfo | None = None
         self._resampling_actor: _ActorInfo | None = None
 
+        self._allow_overlapping_pools = allow_overlapping_pools
         self._battery_power_wrapper = PowerWrapper(
             self._channel_registry,
             api_power_request_timeout=api_power_request_timeout,
             power_manager_algorithm=battery_power_manager_algorithm,
             default_power=DefaultPower.ZERO,
             component_class=Battery,
+            allow_overlapping_pools=self._allow_overlapping_pools,
         )
         self._ev_power_wrapper = PowerWrapper(
             self._channel_registry,
@@ -134,6 +141,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
             power_manager_algorithm=PowerManagerAlgorithm.MATRYOSHKA,
             default_power=DefaultPower.MAX,
             component_class=EvCharger,
+            allow_overlapping_pools=self._allow_overlapping_pools,
         )
         self._pv_power_wrapper = PowerWrapper(
             self._channel_registry,
@@ -144,6 +152,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
             # HybridInverter, see
             # https://github.com/frequenz-floss/frequenz-sdk-python/issues/1285
             component_class=SolarInverter,
+            allow_overlapping_pools=self._allow_overlapping_pools,
         )
         self._steam_boiler_power_wrapper = PowerWrapper(
             self._channel_registry,
@@ -151,6 +160,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
             power_manager_algorithm=PowerManagerAlgorithm.MATRYOSHKA,
             default_power=DefaultPower.ZERO,
             component_class=SteamBoiler,
+            allow_overlapping_pools=self._allow_overlapping_pools,
         )
 
         self._logical_meter: LogicalMeter | None = None
@@ -179,6 +189,15 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
 
         This is used to warn the user if they try to create a new pool of the same type
         for the same set of component IDs, and with the same priority.
+        """
+
+        self._pool_counts: collections.Counter[
+            tuple[type[ComponentPoolReferenceStore], frozenset[ComponentId]]
+        ] = collections.Counter()
+        """The number of pools created for each reference store, by its class and IDs.
+
+        Pools that users create are never released, so a reference store is stopped
+        only when the power manager releases the last pool that uses it.
         """
 
     def frequency(self) -> GridFrequency:
@@ -340,8 +359,10 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                         self._ev_power_wrapper.distribution_results_fetcher()
                     ),
                     component_ids=ref_store_key,
+                    allow_overlapping_pools=self._allow_overlapping_pools,
                 )
             )
+        self._pool_counts[(EVChargerPoolReferenceStore, ref_store_key)] += 1
         return EVChargerPool(
             pool_ref_store=self._ev_charger_pool_reference_stores[ref_store_key],
             name=name,
@@ -410,8 +431,10 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                     self._pv_power_wrapper.distribution_results_fetcher()
                 ),
                 component_ids=ref_store_key,
+                allow_overlapping_pools=self._allow_overlapping_pools,
             )
 
+        self._pool_counts[(PVPoolReferenceStore, ref_store_key)] += 1
         return PVPool(
             pool_ref_store=self._pv_pool_reference_stores[ref_store_key],
             name=name,
@@ -484,9 +507,11 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                     ),
                     min_update_interval=self._resampler_config.resampling_period,
                     component_ids=ref_store_key,
+                    allow_overlapping_pools=self._allow_overlapping_pools,
                 )
             )
 
+        self._pool_counts[(BatteryPoolReferenceStore, ref_store_key)] += 1
         return BatteryPool(
             pool_ref_store=self._battery_pool_reference_stores[ref_store_key],
             name=name,
@@ -561,13 +586,47 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                         self._steam_boiler_power_wrapper.distribution_results_fetcher()
                     ),
                     component_ids=ref_store_key,
+                    allow_overlapping_pools=self._allow_overlapping_pools,
                 )
             )
+        self._pool_counts[(SteamBoilerPoolReferenceStore, ref_store_key)] += 1
         return SteamBoilerPool(
             pool_ref_store=self._steam_boiler_pool_reference_stores[ref_store_key],
             name=name,
             priority=priority,
         )
+
+    async def release_pool(self, pool: ComponentPool[typing.Any, typing.Any]) -> None:
+        """Release a pool that the SDK created for its own use, in this data pipeline.
+
+        The pool's reference store, with its tasks, is stopped and dropped once no
+        other pool uses it.  The pool itself is not stopped.
+        Pools that users create share the reference store of the pool if they are for
+        the same components, and they are never released, so their store stays.
+
+        Args:
+            pool: The pool, which must not be used any more.
+        """
+        # pylint: disable=protected-access
+        store: ComponentPoolReferenceStore = pool._pool_ref_store
+        ids = store.component_ids
+        self._known_pool_keys.discard((type(store), ids, pool._priority))
+        # pylint: enable=protected-access
+        key = (type(store), ids)
+        self._pool_counts[key] -= 1
+        if self._pool_counts[key] > 0:
+            return
+        del self._pool_counts[key]
+        stores: tuple[dict[frozenset[ComponentId], typing.Any], ...] = (
+            self._battery_pool_reference_stores,
+            self._ev_charger_pool_reference_stores,
+            self._pv_pool_reference_stores,
+            self._steam_boiler_pool_reference_stores,
+        )
+        for by_ids in stores:
+            if by_ids.get(ids) is store:
+                del by_ids[ids]
+        await store.stop()
 
     def _data_sourcing_request_sender(self) -> Sender[ComponentMetricRequest]:
         """Return a Sender for sending requests to the data sourcing actor.
@@ -643,6 +702,7 @@ async def initialize(
     resampler_config: ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig,
     api_power_request_timeout: timedelta = timedelta(seconds=5.0),
     battery_power_manager_algorithm: PowerManagerAlgorithm = PowerManagerAlgorithm.SHIFTING_MATRYOSHKA,  # noqa: E501
+    allow_overlapping_pools: bool = False,
 ) -> None:
     """Initialize a `DataPipeline` instance.
 
@@ -654,6 +714,8 @@ async def initialize(
             will be unavailable from the corresponding component pools.
         battery_power_manager_algorithm: The power manager algorithm to use for
             batteries.
+        allow_overlapping_pools: Whether to use the power manager for pools that
+            share components.
 
     Raises:
         RuntimeError: if the DataPipeline is already initialized.
@@ -663,7 +725,10 @@ async def initialize(
     if _DATA_PIPELINE is not None:
         raise RuntimeError("DataPipeline is already initialized.")
     _DATA_PIPELINE = _DataPipeline(
-        resampler_config, api_power_request_timeout, battery_power_manager_algorithm
+        resampler_config,
+        api_power_request_timeout,
+        battery_power_manager_algorithm,
+        allow_overlapping_pools,
     )
 
 
@@ -857,6 +922,19 @@ def new_steam_boiler_pool(
     return _get().new_steam_boiler_pool(
         priority=priority, component_ids=component_ids, name=name
     )
+
+
+async def _release_pool(pool: ComponentPool[typing.Any, typing.Any]) -> None:
+    """Release a pool that the SDK created for its own use, in the data pipeline.
+
+    This calls `release_pool()` of the data pipeline instance.  The pool's reference
+    store, with its tasks, is stopped once no other pool uses it.  The pool itself is
+    not stopped.
+
+    Args:
+        pool: The pool, which must not be used any more.
+    """
+    await _get().release_pool(pool)
 
 
 def grid() -> Grid:

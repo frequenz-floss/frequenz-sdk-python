@@ -202,7 +202,7 @@ class Proposal:
         two proposals are equal if they have the same priority and source ID, even
         if they have different power values or creation times.
 
-        This is so that there is only one active proposal for each actor in the bucket,
+        This is so that there is only one active proposal for each actor in a pool,
         and older proposals are replaced by newer ones.
 
         Args:
