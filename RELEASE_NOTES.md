@@ -65,6 +65,7 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
     With the new power manager:
 
+    - A battery pool whose component IDs include some, but not all, of the batteries behind an inverter can't control power, because the batteries behind an inverter are controlled together. Its `propose_power`, `propose_charge`, `propose_discharge` and `power_status` raise a `ValueError`; its metrics still work.
     - When pools share components, `power_distribution_results` streams the results for each bucket, a subset of the pool's components, instead of results for the pool's whole set.
     - A proposal sent before its components have bounds is used once they have, instead of being ignored.
     - With `SHIFTING_MATRYOSHKA`, the `PowerManager allocations` line lists the buckets whose target power changed, and is logged only when one did, not for status reports.

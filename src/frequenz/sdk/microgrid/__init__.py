@@ -375,6 +375,12 @@ those before all of its proposals, and that proposal can come first and change
 the room that is left.  Proposing exactly a bound doesn't always get it, mostly
 when both bounds are on the same side of 0 W.
 
+With this power manager, a battery pool can control power only if it has either
+all or none of the batteries behind an inverter, because the batteries behind an
+inverter are controlled together.  Other battery pools can still be used for
+their metrics, but their `propose_power`, `propose_charge`, `propose_discharge`
+and `power_status` raise a `ValueError`.
+
 ### Working with other actors to control Batteries
 
 This section describes the details of the power manager's reconciliation

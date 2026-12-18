@@ -82,6 +82,12 @@ class ComponentPoolReferenceStore(ABC):  # pylint: disable=too-many-instance-att
                     + f"are either not {self.get_component_type_name_plural()} or are unknown: "
                     + f"{unknown_ids}"
                 )
+        self.power_control_problem: str | None = (
+            self.find_power_control_problem()
+            if component_ids and allow_overlapping_pools
+            else None
+        )
+        """Why the pool can't control the power of its components, or `None`."""
 
         self.power_bounds_subs: dict[str, asyncio.Task[None]] = {}
 
@@ -125,6 +131,21 @@ class ComponentPoolReferenceStore(ABC):  # pylint: disable=too-many-instance-att
             component.id
             for component in graph.components(matching_types=cls.get_component_class())
         )
+
+    def find_power_control_problem(self) -> str | None:
+        """Check whether a pool of this store's component IDs can control power.
+
+        This is for the power manager for pools that share components, so it is called
+        only when that power manager is used.  It is called when the store is created,
+        after checking that the component IDs are known and of the right type, and only
+        if component IDs were given for the store: a store created for all components
+        of the pool's type is not checked, and the pools that share it can always
+        propose power.  Any IDs can control power by default.
+
+        Returns:
+            Why the pool can't control the power of its components, or `None` if it can.
+        """
+        return None
 
     @staticmethod
     @abstractmethod
