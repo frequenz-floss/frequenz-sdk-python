@@ -43,6 +43,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - Applications that control a microgrid and relied on the 3-period mean of the old defaults to tolerate gaps in the data should use the new `microgrid.latest_window_mean()` with a `max_data_age_in_periods` bigger than 1.0. Its values are noisier than the old 3-period mean, as they are not averaged over several periods anymore, so controllers that relied on that smoothing will see more noise. `microgrid.EXAMPLE_RESAMPLER_CONFIG` shows a configuration like this.
 
+- The pool report protocols (`BatteryPoolReport`, `PVPoolReport`, `EVChargerPoolReport` and `SteamBoilerPoolReport`) have a new `allocated_power` property. Classes that implement them, for example fakes in tests, need to add it.
+
 - The `power_status` reports of PV, EV charger and steam boiler pools have no bounds when none of the pool's components is usable, instead of keeping the last bounds. Code that uses these bounds needs to treat bounds of `None` as "no power available". See the bug fixes.
 
 ## New Features
