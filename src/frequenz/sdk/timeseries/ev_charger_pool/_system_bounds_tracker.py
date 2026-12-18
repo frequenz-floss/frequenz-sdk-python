@@ -8,14 +8,14 @@ from collections import abc
 
 from frequenz.channels import Receiver, Sender, merge, select, selected_from
 from frequenz.client.common.microgrid.components import ComponentId
-from frequenz.quantities import Power
 
 from ..._internal._asyncio import run_forever
 from ...actor import BackgroundService
 from ...microgrid import connection_manager
 from ...microgrid._old_component_data import EVChargerData
 from ...microgrid._power_distributing._component_status import ComponentPoolStatus
-from .._base_types import Bounds, SystemBounds
+from .._base_types import SystemBounds
+from ..component_pool._system_bounds import aggregate_system_bounds, bounds_to_send
 
 
 class EVCSystemBoundsTracker(BackgroundService):
@@ -25,7 +25,9 @@ class EVCSystemBoundsTracker(BackgroundService):
     working and have an EV attached to them.  They are calculated from the individual
     bounds received from the microgrid API.
 
-    The system bounds are sent to the `bounds_sender` whenever they change.
+    The system bounds are sent to the `bounds_sender` whenever they change.  When
+    no usable EV charger is left, bounds without inclusion and exclusion bounds are
+    sent once.
     """
 
     def __init__(
@@ -57,50 +59,13 @@ class EVCSystemBoundsTracker(BackgroundService):
 
     async def _send_bounds(self) -> None:
         """Calculate and send the aggregate system bounds if they have changed."""
-        if not self._latest_component_data:
-            return
-        inclusion_bounds = Bounds(
-            lower=Power.from_watts(
-                sum(
-                    data.active_power_inclusion_lower_bound
-                    for data in self._latest_component_data.values()
-                )
-            ),
-            upper=Power.from_watts(
-                sum(
-                    data.active_power_inclusion_upper_bound
-                    for data in self._latest_component_data.values()
-                )
-            ),
+        bounds = bounds_to_send(
+            self._last_sent_bounds,
+            aggregate_system_bounds(self._latest_component_data.values(), None),
         )
-        exclusion_bounds = Bounds(
-            lower=Power.from_watts(
-                sum(
-                    data.active_power_exclusion_lower_bound
-                    for data in self._latest_component_data.values()
-                )
-            ),
-            upper=Power.from_watts(
-                sum(
-                    data.active_power_exclusion_upper_bound
-                    for data in self._latest_component_data.values()
-                )
-            ),
-        )
-
-        if (
-            self._last_sent_bounds is None
-            or inclusion_bounds != self._last_sent_bounds.inclusion_bounds
-            or exclusion_bounds != self._last_sent_bounds.exclusion_bounds
-        ):
-            self._last_sent_bounds = SystemBounds(
-                timestamp=max(
-                    msg.timestamp for msg in self._latest_component_data.values()
-                ),
-                inclusion_bounds=inclusion_bounds,
-                exclusion_bounds=exclusion_bounds,
-            )
-            await self._bounds_sender.send(self._last_sent_bounds)
+        if bounds is not None:
+            self._last_sent_bounds = bounds
+            await self._bounds_sender.send(bounds)
 
     async def _run(self) -> None:
         """Run the system bounds tracker."""

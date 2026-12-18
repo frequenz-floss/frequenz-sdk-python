@@ -13,12 +13,18 @@ from pytest_mock import MockerFixture
 
 from frequenz.sdk import microgrid, timeseries
 from frequenz.sdk._internal._channels import ChannelRegistry
+from frequenz.sdk.microgrid._old_component_data import EVChargerData
 from frequenz.sdk.microgrid._power_managing import ReportRequest, _Report
 from frequenz.sdk.timeseries.ev_charger_pool import EVChargerPool
 from frequenz.sdk.timeseries.ev_charger_pool._ev_charger_pool_reference_store import (
     EVChargerPoolReferenceStore,
 )
+from frequenz.sdk.timeseries.ev_charger_pool._system_bounds_tracker import (
+    EVCSystemBoundsTracker,
+)
 from tests.timeseries.mock_microgrid import MockMicrogrid
+from tests.utils.bounds_tracker import check_bounds_go_away_once
+from tests.utils.component_data_wrapper import EvChargerDataWrapper
 
 
 def _new_power_status_report(target_power_watts: float) -> _Report:
@@ -145,3 +151,16 @@ async def test_empty_component_ids_means_all(mocker: MockerFixture) -> None:
 
     assert none_store.component_ids == frozenset(all_ids)
     assert empty_store.component_ids == frozenset(all_ids)
+
+
+async def test_bounds_tracker_drops_bounds_without_usable_ev_chargers(
+    mocker: MockerFixture,
+) -> None:
+    """A message without bounds is sent once when no EV charger is usable any more."""
+    await check_bounds_go_away_once(
+        mocker,
+        data_type=EVChargerData,
+        wrapper=EvChargerDataWrapper,
+        new_tracker=EVCSystemBoundsTracker,
+        inclusion=(0.0, 22000.0),
+    )

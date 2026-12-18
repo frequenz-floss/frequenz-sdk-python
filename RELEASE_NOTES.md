@@ -43,6 +43,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - Applications that control a microgrid and relied on the 3-period mean of the old defaults to tolerate gaps in the data should use the new `microgrid.latest_window_mean()` with a `max_data_age_in_periods` bigger than 1.0. Its values are noisier than the old 3-period mean, as they are not averaged over several periods anymore, so controllers that relied on that smoothing will see more noise. `microgrid.EXAMPLE_RESAMPLER_CONFIG` shows a configuration like this.
 
+- The `power_status` reports of PV, EV charger and steam boiler pools have no bounds when none of the pool's components is usable, instead of keeping the last bounds. Code that uses these bounds needs to treat bounds of `None` as "no power available". See the bug fixes.
+
 ## New Features
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
@@ -78,3 +80,5 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
     Before, nothing was sent to PV inverters and EV chargers when proposals set only bounds, so bounds alone did not limit them. Their default power is full power. And after the last proposal that set a power was withdrawn or expired, the default power was sent without looking at the remaining bounds.
 
     The default power of batteries and steam boilers is 0 W, and it stays 0 W, even when it is outside the bounds set by the proposals. Steam boilers, and batteries that use the Matryoshka algorithm, now get a 0 W request when proposals set only bounds. Before, they got one only after the last proposal that set a power was withdrawn or expired.
+
+- PV, EV charger and steam boiler pools now send system bounds without inclusion and exclusion bounds once, when none of their components is usable any more, as battery pools already did. Before, the last bounds stayed. With the default power manager, a pool with proposals then gets a target power of 0 W, and its `power_status` reports have no bounds until a component is usable again.

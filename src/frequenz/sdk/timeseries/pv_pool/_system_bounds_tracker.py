@@ -19,7 +19,7 @@ from ...microgrid._power_distributing._unreachable_power import (
     UnreachablePowerTracker,
 )
 from .._base_types import Sample, SystemBounds
-from ..component_pool._system_bounds import aggregate_system_bounds
+from ..component_pool._system_bounds import aggregate_system_bounds, bounds_to_send
 
 
 class PVSystemBoundsTracker(BackgroundService):
@@ -32,7 +32,9 @@ class PVSystemBoundsTracker(BackgroundService):
     The inclusion bounds are shifted by the power measured on the PV inverters that
     aren't working, because the power distributor subtracts it from the target power.
 
-    The system bounds are sent to the `bounds_sender` whenever they change.
+    The system bounds are sent to the `bounds_sender` whenever they change.  When
+    no usable PV inverter is left, bounds without inclusion and exclusion bounds are
+    sent once.
     """
 
     def __init__(
@@ -67,16 +69,13 @@ class PVSystemBoundsTracker(BackgroundService):
 
     async def _send_bounds(self) -> None:
         """Calculate and send the aggregate system bounds if they have changed."""
-        bounds = aggregate_system_bounds(
-            self._latest_component_data.values(), self._unreachable_power.power
+        bounds = bounds_to_send(
+            self._last_sent_bounds,
+            aggregate_system_bounds(
+                self._latest_component_data.values(), self._unreachable_power.power
+            ),
         )
-        if bounds is None:
-            return
-        if (
-            self._last_sent_bounds is None
-            or self._last_sent_bounds.inclusion_bounds != bounds.inclusion_bounds
-            or self._last_sent_bounds.exclusion_bounds != bounds.exclusion_bounds
-        ):
+        if bounds is not None:
             self._last_sent_bounds = bounds
             await self._bounds_sender.send(bounds)
 

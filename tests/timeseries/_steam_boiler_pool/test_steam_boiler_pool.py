@@ -29,6 +29,8 @@ from frequenz.sdk.timeseries.steam_boiler_pool._system_bounds_tracker import (
     SteamBoilerSystemBoundsTracker,
 )
 from tests.timeseries.mock_microgrid import MockMicrogrid
+from tests.utils.bounds_tracker import check_bounds_go_away_once
+from tests.utils.component_data_wrapper import SteamBoilerDataWrapper
 from tests.utils.unreachable_power import UnreachablePowerFeeder
 
 
@@ -238,3 +240,16 @@ async def test_bounds_tracker_tracks_unreachable_power_again_on_restart(
         await feeder.wait_for_formulas(2)
     finally:
         await cancel_and_await(run)
+
+
+async def test_bounds_tracker_drops_bounds_without_usable_steam_boilers(
+    mocker: MockerFixture,
+) -> None:
+    """A message without bounds is sent once when no steam boiler is usable any more."""
+    await check_bounds_go_away_once(
+        mocker,
+        data_type=SteamBoilerData,
+        wrapper=SteamBoilerDataWrapper,
+        new_tracker=SteamBoilerSystemBoundsTracker,
+        inclusion=(0.0, 5000.0),
+    )
