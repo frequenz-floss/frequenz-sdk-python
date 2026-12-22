@@ -48,7 +48,32 @@ class _Report:
     """Current PowerManager report for a set of components."""
 
     target_power: Power | None
-    """The currently set power for the components."""
+    """The currently set power for the components.
+
+    When other pools share some of the components, this includes their power in the
+    shared components.
+    """
+
+    allocated_power: Power | None = None
+    """The total power set for the pool's proposals with the actor's priority.
+
+    It is the part of the target power that the actor's own proposal gets, unless other
+    actors propose for the same pool with the same priority: then it is the total for
+    all of them.  With `SHIFTING_MATRYOSHKA`, it is the power before the target powers
+    are moved out of exclusion bounds.
+
+    It differs from the proposed power when the bounds change it, or when other
+    proposals, of its own pool or of pools that share components, set the power of some
+    of its components.  With `MATRYOSHKA`, a lower priority actor that proposes a power
+    for the same pool overrides it, so it is 0 W.
+
+    It is `None` when none of these proposals has a power, or when none of them is used:
+    for example before all its components have bounds, or when the bounds of higher
+    priority actors can't be kept together; see the microgrid module documentation.
+    While its proposal waits for the bounds of components that a new pool split off, it
+    keeps its last value.  It is always `None` with the default power manager, as only
+    the power manager for pools that share components sets it.
+    """
 
     _inclusion_bounds: timeseries.Bounds[Power] | None
     """The available inclusion bounds for the components, for the actor's priority.
@@ -177,7 +202,7 @@ class Proposal:
         two proposals are equal if they have the same priority and source ID, even
         if they have different power values or creation times.
 
-        This is so that there is only one active proposal for each actor in the bucket,
+        This is so that there is only one active proposal for each actor in a pool,
         and older proposals are replaced by newer ones.
 
         Args:
@@ -211,6 +236,28 @@ class DefaultPower(enum.Enum):
 
     MAX = "max"
     """The default power is the maximum power of the component."""
+
+    def for_bounds(self, lower: Power, upper: Power) -> Power:
+        """Get the default power for the given bounds.
+
+        Args:
+            lower: The lower bound.
+            upper: The upper bound.
+
+        Returns:
+            The lower bound for `MIN` and the upper bound for `MAX`.  For `ZERO`,
+                0 W, even when 0 W is outside the bounds, because components always
+                accept 0 W.
+        """
+        match self:
+            case DefaultPower.ZERO:
+                return Power.zero()
+            case DefaultPower.MIN:
+                return lower
+            case DefaultPower.MAX:
+                return upper
+            case other:
+                typing.assert_never(other)
 
 
 class PowerManagerAlgorithm(enum.Enum):

@@ -78,17 +78,12 @@ class ComponentPool(ABC, Generic[RefStoreT, ReportT]):
                 is equivalent to not having a proposal or withdrawing a previous one.
             bounds: The power bounds for the proposal. When specified, these bounds will
                 limit the bounds for lower priority actors.
+
+        Raises:  # noqa: DOC502
+            ValueError: If the pool can't control the power of its components, see
+                the microgrid module documentation on pools that share components.
         """
-        await self._pool_ref_store.power_manager_requests_sender.send(
-            _power_managing.Proposal(
-                source_id=self._source_id,
-                preferred_power=power,
-                bounds=bounds,
-                component_ids=self._pool_ref_store.component_ids,
-                priority=self._priority,
-                creation_time=asyncio.get_running_loop().time(),
-            )
-        )
+        await self._send_proposal(power, bounds)
 
     @property
     @abstractmethod
@@ -111,7 +106,12 @@ class ComponentPool(ABC, Generic[RefStoreT, ReportT]):
 
         Returns:
             A receiver that will stream power status reports for the pool's priority.
+
+        Raises:  # noqa: DOC502
+            ValueError: If the pool can't control the power of its components, see
+                the microgrid module documentation on pools that share components.
         """
+        self._require_power_control()
         sub = _power_managing.ReportRequest(
             source_id=self._source_id,
             priority=self._priority,
@@ -134,16 +134,59 @@ class ComponentPool(ABC, Generic[RefStoreT, ReportT]):
     def power_distribution_results(self) -> ReceiverFetcher[_power_distributing.Result]:
         """Get a receiver to receive power distribution results.
 
+        With the power manager for pools that share components, when other pools
+        share some of the pool's components, the power is set separately for each
+        bucket of components that belong to the same pools, so each result covers one
+        bucket.  See the microgrid module documentation for buckets.
+
         Returns:
-            A receiver that will stream power distribution results for the pool's set of
+            A receiver that will stream power distribution results for the pool's
             components.
         """
+        allow_overlapping_pools = self._pool_ref_store.allow_overlapping_pools
         return MappingReceiverFetcher(
             self._pool_ref_store.power_distribution_results_fetcher,
             lambda recv: recv.filter(
-                lambda x: x.request.component_ids == self._pool_ref_store.component_ids
+                lambda x: (
+                    x.request.component_ids <= self._pool_ref_store.component_ids
+                    if allow_overlapping_pools
+                    else x.request.component_ids == self._pool_ref_store.component_ids
+                )
             ),
         )
+
+    async def _send_proposal(
+        self, power: Power | None, bounds: Bounds[Power | None]
+    ) -> None:
+        """Send a proposal for the pool to the power manager.
+
+        Args:
+            power: The power to propose.
+            bounds: The power bounds for the proposal.
+
+        Raises:  # noqa: DOC502
+            ValueError: If the pool can't control the power of its components.
+        """
+        self._require_power_control()
+        await self._pool_ref_store.power_manager_requests_sender.send(
+            _power_managing.Proposal(
+                source_id=self._source_id,
+                preferred_power=power,
+                bounds=bounds,
+                component_ids=self._pool_ref_store.component_ids,
+                priority=self._priority,
+                creation_time=asyncio.get_running_loop().time(),
+            )
+        )
+
+    def _require_power_control(self) -> None:
+        """Raise an error if the pool can't control the power of its components.
+
+        Raises:
+            ValueError: If it can't.
+        """
+        if (problem := self._pool_ref_store.power_control_problem) is not None:
+            raise ValueError(problem)
 
     @property
     def system_power_bounds(self) -> ReceiverFetcher[SystemBounds]:

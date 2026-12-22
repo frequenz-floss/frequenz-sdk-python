@@ -46,6 +46,7 @@ class PowerWrapper:  # pylint: disable=too-many-instance-attributes
         power_manager_algorithm: PowerManagerAlgorithm,
         default_power: DefaultPower,
         component_class: type[Battery | EvCharger | SolarInverter | SteamBoiler],
+        allow_overlapping_pools: bool,
     ):
         """Initialize the power control.
 
@@ -56,12 +57,15 @@ class PowerWrapper:  # pylint: disable=too-many-instance-attributes
             power_manager_algorithm: The power management algorithm to use.
             default_power: The default power to use for the components.
             component_class: The class of the component to manage.
+            allow_overlapping_pools: Whether to use the power manager for pools that
+                share components.
         """
         self._default_power = default_power
         self._power_manager_algorithm = power_manager_algorithm
         self._component_class = component_class
         self._channel_registry = channel_registry
         self._api_power_request_timeout = api_power_request_timeout
+        self._allow_overlapping_pools = allow_overlapping_pools
 
         self.status_channel: Broadcast[ComponentPoolStatus] = Broadcast(
             name="Component Status Channel", resend_latest=True
@@ -81,7 +85,11 @@ class PowerWrapper:  # pylint: disable=too-many-instance-attributes
         )
 
         self._power_distributing_actor: PowerDistributingActor | None = None
-        self._power_managing_actor: _power_managing.PowerManagingActor | None = None
+        self._power_managing_actor: (
+            _power_managing.PowerManagingActor
+            | _power_managing.OverlappingPowerManagingActor
+            | None
+        ) = None
 
     def _start_power_managing_actor(self) -> None:
         """Start the power managing actor if it is not already running."""
@@ -100,7 +108,17 @@ class PowerWrapper:  # pylint: disable=too-many-instance-attributes
             )
             return
 
-        self._power_managing_actor = _power_managing.PowerManagingActor(
+        actor_class: type[
+            _power_managing.PowerManagingActor
+            | _power_managing.OverlappingPowerManagingActor
+        ] = _power_managing.PowerManagingActor
+        if self._allow_overlapping_pools:
+            _logger.info(
+                "Using the power manager for pools that share components for %s.",
+                self._component_class.__name__,
+            )
+            actor_class = _power_managing.OverlappingPowerManagingActor
+        self._power_managing_actor = actor_class(
             default_power=self._default_power,
             algorithm=self._power_manager_algorithm,
             component_class=self._component_class,

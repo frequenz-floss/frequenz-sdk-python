@@ -22,7 +22,7 @@ from frequenz.sdk.timeseries._base_types import SystemBounds
 from frequenz.sdk.timeseries.formulas._formula_pool import FormulaPool
 
 
-class ComponentPoolReferenceStore(ABC):
+class ComponentPoolReferenceStore(ABC):  # pylint: disable=too-many-instance-attributes
     """Abstract base class for pool reference stores."""
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -35,6 +35,7 @@ class ComponentPoolReferenceStore(ABC):
         power_manager_bounds_subs_sender: Sender[ReportRequest],
         power_distribution_results_fetcher: ReceiverFetcher[Result],
         component_ids: abc.Set[ComponentId] | None = None,
+        allow_overlapping_pools: bool = False,
     ):
         """Initialize this instance.
 
@@ -54,6 +55,8 @@ class ComponentPoolReferenceStore(ABC):
             component_ids: An optional list of component_ids belonging to this pool.  If
                 None or empty, IDs of all components of the components type of this pool
                 in the microgrid will be fetched from the component graph.
+            allow_overlapping_pools: Whether the power manager for pools that share
+                components is used.
 
         Raises:
             ValueError: If any of the provided component_ids are not of correct type or
@@ -61,6 +64,8 @@ class ComponentPoolReferenceStore(ABC):
         """
         self.channel_registry = channel_registry
         self.resampler_subscription_sender = resampler_subscription_sender
+        self.allow_overlapping_pools = allow_overlapping_pools
+        """Whether the power manager for pools that share components is used."""
         self.status_receiver = status_receiver
         self.power_manager_requests_sender = power_manager_requests_sender
         self.power_manager_bounds_subs_sender = power_manager_bounds_subs_sender
@@ -77,6 +82,12 @@ class ComponentPoolReferenceStore(ABC):
                     + f"are either not {self.get_component_type_name_plural()} or are unknown: "
                     + f"{unknown_ids}"
                 )
+        self.power_control_problem: str | None = (
+            self.find_power_control_problem()
+            if component_ids and allow_overlapping_pools
+            else None
+        )
+        """Why the pool can't control the power of its components, or `None`."""
 
         self.power_bounds_subs: dict[str, asyncio.Task[None]] = {}
 
@@ -120,6 +131,21 @@ class ComponentPoolReferenceStore(ABC):
             component.id
             for component in graph.components(matching_types=cls.get_component_class())
         )
+
+    def find_power_control_problem(self) -> str | None:
+        """Check whether a pool of this store's component IDs can control power.
+
+        This is for the power manager for pools that share components, so it is called
+        only when that power manager is used.  It is called when the store is created,
+        after checking that the component IDs are known and of the right type, and only
+        if component IDs were given for the store: a store created for all components
+        of the pool's type is not checked, and the pools that share it can always
+        propose power.  Any IDs can control power by default.
+
+        Returns:
+            Why the pool can't control the power of its components, or `None` if it can.
+        """
+        return None
 
     @staticmethod
     @abstractmethod

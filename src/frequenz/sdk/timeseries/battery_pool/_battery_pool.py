@@ -8,14 +8,12 @@ underlying formula and metric calculator instances, but without having to
 specify their individual priorities with each request.
 """
 
-import asyncio
-
 from frequenz.quantities import Energy, Percentage, Power, Temperature
 from typing_extensions import override
 
 from ... import timeseries
 from ..._internal._channels import ReceiverFetcher
-from ...microgrid import _power_managing, connection_manager
+from ...microgrid import connection_manager
 from ...timeseries import Sample
 from .._base_types import SystemBounds
 from ..component_pool import ComponentPool
@@ -69,20 +67,12 @@ class BatteryPool(ComponentPool[BatteryPoolReferenceStore, BatteryPoolReport]):
                 precedence as the target power.
 
         Raises:
-            ValueError: If the given power is negative.
+            ValueError: If the given power is negative, or if the pool can't control
+                the power of its batteries.
         """
         if power and power < Power.zero():
             raise ValueError("Charge power must be positive.")
-        await self._pool_ref_store.power_manager_requests_sender.send(
-            _power_managing.Proposal(
-                source_id=self._source_id,
-                preferred_power=power,
-                bounds=timeseries.Bounds(None, None),
-                component_ids=self._pool_ref_store.component_ids,
-                priority=self._priority,
-                creation_time=asyncio.get_running_loop().time(),
-            )
-        )
+        await self._send_proposal(power, timeseries.Bounds(None, None))
 
     async def propose_discharge(self, power: Power | None) -> None:
         """Set the given discharge power for the batteries in the pool.
@@ -104,22 +94,14 @@ class BatteryPool(ComponentPool[BatteryPoolReferenceStore, BatteryPoolReport]):
                 precedence as the target power.
 
         Raises:
-            ValueError: If the given power is negative.
+            ValueError: If the given power is negative, or if the pool can't control
+                the power of its batteries.
         """
         if power:
             if power < Power.zero():
                 raise ValueError("Discharge power must be positive.")
             power = -power
-        await self._pool_ref_store.power_manager_requests_sender.send(
-            _power_managing.Proposal(
-                source_id=self._source_id,
-                preferred_power=power,
-                bounds=timeseries.Bounds(None, None),
-                component_ids=self._pool_ref_store.component_ids,
-                priority=self._priority,
-                creation_time=asyncio.get_running_loop().time(),
-            )
-        )
+        await self._send_proposal(power, timeseries.Bounds(None, None))
 
     @property
     @override

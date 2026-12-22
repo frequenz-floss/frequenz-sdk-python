@@ -24,6 +24,7 @@ from frequenz.client.microgrid.component import (
     SolarInverter,
     SteamBoiler,
 )
+from frequenz.quantities import Power
 from pytest_mock import MockerFixture
 
 from frequenz.sdk import microgrid
@@ -241,6 +242,86 @@ async def test_empty_component_ids_matches_none_in_either_call_order(
     )
     assert steam_boiler_none_first.component_ids == all_steam_boilers
     assert steam_boiler_empty_second.component_ids == all_steam_boilers
+
+    await datapipeline._stop()
+
+
+async def test_battery_pool_must_hold_every_battery_behind_its_inverters(
+    mocker: MockerFixture,
+) -> None:
+    """A battery pool that splits the batteries behind an inverter can't control power.
+
+    Only with the power manager for pools that share components.  Such a pool can still
+    be created, for its metrics.
+    """
+    grid_1 = GridConnectionPoint(
+        id=ComponentId(1), microgrid_id=_MICROGRID_ID, rated_fuse_current=10_000
+    )
+    bat_inverter_4 = BatteryInverter(id=ComponentId(4), microgrid_id=_MICROGRID_ID)
+    battery_15 = LiIonBattery(id=ComponentId(15), microgrid_id=_MICROGRID_ID)
+    battery_16 = LiIonBattery(id=ComponentId(16), microgrid_id=_MICROGRID_ID)
+    bat_inverter_5 = BatteryInverter(id=ComponentId(5), microgrid_id=_MICROGRID_ID)
+    battery_17 = LiIonBattery(id=ComponentId(17), microgrid_id=_MICROGRID_ID)
+
+    mock_client = MockMicrogridClient(
+        components={
+            grid_1,
+            bat_inverter_4,
+            battery_15,
+            battery_16,
+            bat_inverter_5,
+            battery_17,
+        },
+        connections={
+            ComponentConnection(source=grid_1.id, destination=bat_inverter_4.id),
+            ComponentConnection(source=bat_inverter_4.id, destination=battery_15.id),
+            ComponentConnection(source=bat_inverter_4.id, destination=battery_16.id),
+            ComponentConnection(source=grid_1.id, destination=bat_inverter_5.id),
+            ComponentConnection(source=bat_inverter_5.id, destination=battery_17.id),
+        },
+    )
+    mock_client.initialize(mocker)
+
+    # The default power manager doesn't check.
+    datapipeline = _DataPipeline(resampler_config=microgrid.EXAMPLE_RESAMPLER_CONFIG)
+    # pylint: disable=protected-access
+    _data_pipeline._DATA_PIPELINE = datapipeline
+    split = datapipeline.new_battery_pool(
+        priority=4, component_ids={ComponentId(16), ComponentId(17)}
+    )
+    assert split.component_ids == {ComponentId(16), ComponentId(17)}
+    split.power_status.new_receiver()
+    await split.propose_power(Power.from_watts(100.0))
+    await datapipeline._stop()
+
+    datapipeline = _DataPipeline(
+        resampler_config=microgrid.EXAMPLE_RESAMPLER_CONFIG,
+        allow_overlapping_pools=True,
+    )
+    _data_pipeline._DATA_PIPELINE = datapipeline
+    split = datapipeline.new_battery_pool(
+        priority=1, component_ids={ComponentId(15), ComponentId(17)}
+    )
+    assert split.component_ids == {ComponentId(15), ComponentId(17)}
+    error = re.escape(
+        "This BatteryPool can't control power. These batteries share an inverter with "
+        + "batteries in the pool, but are not in it: [ComponentId(16)]"
+    )
+    with pytest.raises(ValueError, match=error):
+        await split.propose_power(Power.from_watts(100.0))
+    with pytest.raises(ValueError, match=error):
+        await split.propose_charge(Power.from_watts(100.0))
+    with pytest.raises(ValueError, match=error):
+        await split.propose_discharge(Power.from_watts(100.0))
+    with pytest.raises(ValueError, match=error):
+        split.power_status.new_receiver()
+
+    whole_group = datapipeline.new_battery_pool(
+        priority=2, component_ids={ComponentId(15), ComponentId(16)}
+    )
+    await whole_group.propose_power(Power.from_watts(100.0))
+    single = datapipeline.new_battery_pool(priority=3, component_ids={ComponentId(17)})
+    single.power_status.new_receiver()
 
     await datapipeline._stop()
 
