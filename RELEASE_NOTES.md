@@ -43,6 +43,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - Applications that control a microgrid and relied on the 3-period mean of the old defaults to tolerate gaps in the data should use the new `microgrid.latest_window_mean()` with a `max_data_age_in_periods` bigger than 1.0. Its values are noisier than the old 3-period mean, as they are not averaged over several periods anymore, so controllers that relied on that smoothing will see more noise. `microgrid.EXAMPLE_RESAMPLER_CONFIG` shows a configuration like this.
 
+- When the last usable component of a PV or steam boiler pool stops being usable, the `power_status` reports have no bounds, and `system_power_bounds` sends bounds of `None`, instead of keeping the last bounds. As before, nothing is sent until a component is usable for the first time. Code that uses these bounds needs to treat `None` as "no power available". A first proposal sent at that time is ignored, with a warning, so send it again once the reports have bounds. See the bug fixes.
+
 ## New Features
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
@@ -72,3 +74,5 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- PV and steam boiler pools now send system bounds without inclusion and exclusion bounds once, when none of their components is usable any more, as battery pools already did. Before, the last bounds stayed. A pool with a proposed power then gets a target power of 0 W, and its `power_status` reports have no bounds until a component is usable again.
