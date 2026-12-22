@@ -8,6 +8,7 @@
 import asyncio
 import logging
 import re
+from collections import abc
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -15,16 +16,30 @@ from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.quantities import Power
 
 from frequenz.sdk import timeseries
-from frequenz.sdk.microgrid._power_managing import Proposal
-from frequenz.sdk.microgrid._power_managing._base_classes import DefaultPower
+from frequenz.sdk.microgrid._power_managing._base_classes import (
+    BaseAlgorithm,
+    DefaultPower,
+)
+from frequenz.sdk.microgrid._power_managing._overlapping._shifting_matryoshka import (
+    OverlappingShiftingMatryoshka,
+)
 from frequenz.sdk.microgrid._power_managing._shifting_matryoshka import (
     ShiftingMatryoshka,
 )
 from frequenz.sdk.timeseries import _base_types
 
+from ...utils.power_managing import proposal as new_proposal
+from ...utils.power_managing import system_bounds as _system_bounds
+
+# Each test runs against the algorithm of each power manager.
+pytestmark = pytest.mark.usefixtures("power_manager")
+
 
 class StatefulTester:
     """A stateful tester for the Matryoshka algorithm."""
+
+    new_algorithm: abc.Callable[..., BaseAlgorithm] = ShiftingMatryoshka
+    overlapping_algorithm = OverlappingShiftingMatryoshka
 
     def __init__(
         self,
@@ -36,7 +51,7 @@ class StatefulTester:
         self._call_count = 0
         self._batteries = batteries
         self._system_bounds = system_bounds
-        self.algorithm = ShiftingMatryoshka(
+        self.algorithm = self.new_algorithm(
             max_proposal_age=timedelta(seconds=60.0), default_power=default_power
         )
 
@@ -53,20 +68,12 @@ class StatefulTester:
         self._call_count += 1
         tgt_power = self.algorithm.calculate_target_power(
             self._batteries if batteries is None else batteries,
-            Proposal(
-                component_ids=self._batteries if batteries is None else batteries,
-                source_id=f"actor-{priority}",
-                preferred_power=None if power is None else Power.from_watts(power),
-                bounds=timeseries.Bounds(
-                    None if bounds[0] is None else Power.from_watts(bounds[0]),
-                    None if bounds[1] is None else Power.from_watts(bounds[1]),
-                ),
-                priority=priority,
-                creation_time=(
-                    creation_time
-                    if creation_time is not None
-                    else asyncio.get_event_loop().time()
-                ),
+            new_proposal(
+                self._batteries if batteries is None else batteries,
+                priority,
+                power,
+                bounds,
+                creation_time=creation_time,
             ),
             self._system_bounds,
         )
@@ -435,10 +442,12 @@ async def test_matryoshka_avoids_opposite_direction_outside_exclusion_bounds(
             expected=expected_power,
         )
 
-    assert f"target power: {expected_power:g} W" in caplog.messages[-1]
+    # The power managers write the component IDs in different places of the line.
+    assert "target power" in caplog.messages[-1]
+    assert caplog.messages[-1].rstrip("}").endswith(f": {expected_power:g} W")
 
 
-async def test_matryoshka_drop_old_proposals() -> None:
+async def test_matryoshka_drop_old_proposals(allow_overlapping_pools: bool) -> None:
     """Tests for the power managing actor.
 
     With inclusion bounds, and exclusion bounds -30.0 to 30.0.
@@ -495,21 +504,22 @@ async def test_matryoshka_drop_old_proposals() -> None:
 
     # When all proposals are too old, they are dropped, and the buckets are dropped as
     # well.  After that, sending a request for a different but overlapping bucket will
-    # succeed.  And it will fail until then.
-    with pytest.raises(
-        NotImplementedError,
-        match=re.escape(
-            "PowerManagingActor: CID5, CID8 are already part of another bucket. "
-            + " Overlapping buckets are not yet supported."
-        ),
-    ):
-        tester.tgt_power(
-            priority=1,
-            power=25.0,
-            bounds=(25.0, 50.0),
-            expected=25.0,
-            batteries=overlapping_batteries,
-        )
+    # succeed.  With the default power manager, it fails until then.
+    if not allow_overlapping_pools:
+        with pytest.raises(
+            NotImplementedError,
+            match=re.escape(
+                "PowerManagingActor: CID5, CID8 are already part of another bucket. "
+                + " Overlapping buckets are not yet supported."
+            ),
+        ):
+            tester.tgt_power(
+                priority=1,
+                power=25.0,
+                bounds=(25.0, 50.0),
+                expected=25.0,
+                batteries=overlapping_batteries,
+            )
 
     tester.tgt_power(
         priority=1,
@@ -544,7 +554,7 @@ async def test_matryoshka_drop_old_proposals() -> None:
     )
 
 
-async def test_matryoshka_none_proposals() -> None:
+async def test_matryoshka_none_proposals(allow_overlapping_pools: bool) -> None:
     """Tests for the power managing actor.
 
     When a `None` proposal is received, is source id should be dropped from the bucket.
@@ -562,6 +572,9 @@ async def test_matryoshka_none_proposals() -> None:
     )
 
     def ensure_overlapping_bucket_request_fails() -> None:
+        # The power manager for pools that share components accepts it.
+        if allow_overlapping_pools:
+            return
         with pytest.raises(
             NotImplementedError,
             match=re.escape(
@@ -690,20 +703,7 @@ async def test_matryoshka_shifting_limiting() -> None:
     tester.tgt_power(priority=-1, power=-10.0, bounds=(-40.0, -10.0), expected=80.0)
 
 
-def _system_bounds(
-    lower: float, upper: float, exclusion: tuple[float, float] = (0.0, 0.0)
-) -> _base_types.SystemBounds:
-    return _base_types.SystemBounds(
-        timestamp=datetime.now(tz=timezone.utc),
-        inclusion_bounds=timeseries.Bounds(
-            lower=Power.from_watts(lower), upper=Power.from_watts(upper)
-        ),
-        exclusion_bounds=timeseries.Bounds(
-            lower=Power.from_watts(exclusion[0]), upper=Power.from_watts(exclusion[1])
-        ),
-    )
-
-
+@pytest.mark.parametrize("allow_overlapping_pools", [False], indirect=True)
 async def test_matryoshka_bounds_only_min_default() -> None:
     """Without a preferred power, the MIN default power is kept within the bounds."""
     tester = StatefulTester(
@@ -716,6 +716,7 @@ async def test_matryoshka_bounds_only_min_default() -> None:
     tester.tgt_power(priority=5, power=None, bounds=(None, None), expected=-100.0)
 
 
+@pytest.mark.parametrize("allow_overlapping_pools", [False], indirect=True)
 async def test_matryoshka_bounds_only_min_default_with_excl() -> None:
     """A MIN default in the exclusion bounds moves to their upper edge."""
     tester = StatefulTester(
