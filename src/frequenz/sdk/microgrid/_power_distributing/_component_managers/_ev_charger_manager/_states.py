@@ -3,9 +3,9 @@
 
 """Power distribution state tracking for ev chargers."""
 
+from collections import abc
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable
 
 from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.quantities import Power
@@ -78,19 +78,15 @@ class EvcStates:
         """Initialize this instance."""
         self._states = {}
 
-    def get_ev_total_used_power(self) -> Power:
-        """Return the total power consumed by all EV Chargers."""
-        total_used = Power.zero()
-        for evc in self._states.values():
-            total_used += evc.power
-        return total_used
+    def get_total_used_power(self, component_ids: abc.Set[ComponentId]) -> Power:
+        """Return the total power consumed by the given EV chargers."""
+        return sum((evc.power for evc in self.values(component_ids)), Power.zero())
 
-    def get_total_allocated_power(self) -> Power:
-        """Return the total power allocated to all EV Chargers."""
-        total_allocated = Power.zero()
-        for evc in self._states.values():
-            total_allocated += evc.last_allocation
-        return total_allocated
+    def get_total_allocated_power(self, component_ids: abc.Set[ComponentId]) -> Power:
+        """Return the total power allocated to the given EV chargers."""
+        return sum(
+            (evc.last_allocation for evc in self.values(component_ids)), Power.zero()
+        )
 
     def get(self, component_id: ComponentId) -> EvcState:
         """Return a reference to the EvcState object with the given component_id.
@@ -111,13 +107,20 @@ class EvcStates:
         """
         self._states[state.component_id] = state
 
-    def values(self) -> Iterable[EvcState]:
-        """Return an iterator over all EvcState objects.
+    def values(self, component_ids: abc.Set[ComponentId]) -> list[EvcState]:
+        """Return the states of those of the given EV chargers that are known.
+
+        Args:
+            component_ids: The component IDs of the EV chargers.
 
         Returns:
-            An iterator over all EvcState objects.
+            The states, in the order in which the EV chargers were added.
         """
-        return self._states.values()
+        return [
+            state
+            for component_id, state in self._states.items()
+            if component_id in component_ids
+        ]
 
     def __contains__(self, component_id: ComponentId) -> bool:
         """Check if the given component_id has an associated EvcState object.

@@ -31,6 +31,7 @@ from frequenz.sdk.timeseries.ev_charger_pool import EVChargerPoolReport
 from ...microgrid.fixtures import _Mocks
 from ...utils.component_data_streamer import MockComponentDataStreamer
 from ...utils.component_data_wrapper import EvChargerDataWrapper, MeterDataWrapper
+from ...utils.receive_timeout import Timeout, receive_timeout
 from ..mock_microgrid import MockMicrogrid
 
 # pylint: disable=protected-access
@@ -121,9 +122,13 @@ class TestEVChargerPoolControl:
             ),
         )
 
-    async def _init_ev_chargers(self, mocks: _Mocks) -> None:
+    async def _init_ev_chargers(
+        self,
+        mocks: _Mocks,
+        active_powers: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0),
+    ) -> None:
         now = datetime.now(tz=timezone.utc)
-        for evc_id in mocks.microgrid.evc_ids:
+        for evc_id, active_power in zip(mocks.microgrid.evc_ids, active_powers):
             mocks.streamer.start_streaming(
                 EvChargerDataWrapper(
                     evc_id,
@@ -133,7 +138,7 @@ class TestEVChargerPoolControl:
                         ComponentStateCode.EV_CHARGING_CABLE_PLUGGED_AT_EV,
                         ComponentStateCode.EV_CHARGING_CABLE_PLUGGED_AT_STATION,
                     },
-                    active_power=0.0,
+                    active_power=active_power,
                     active_power_inclusion_lower_bound=0.0,
                     active_power_inclusion_upper_bound=16.0 * 230.0 * 3,
                     voltage_per_phase=(230.0, 230.0, 230.0),
@@ -259,6 +264,146 @@ class TestEVChargerPoolControl:
         assert 1 == len(stopped_evs)
         assert stopped_evs[0][0] in [evc[0] for evc in evs_11040]
 
+        traveller.stop()
+
+    async def test_pools_have_their_own_power(  # pylint: disable=too-many-locals
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """The power of a pool is only for its own chargers, and doesn't limit others."""
+        traveller = time_machine.travel(datetime(2012, 12, 12, tzinfo=timezone.utc))
+        mock_time = traveller.start()
+        set_power = cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+        await self._init_ev_chargers(mocks)
+        evc_ids = mocks.microgrid.evc_ids
+        first = microgrid.new_ev_charger_pool(priority=5, component_ids={*evc_ids[:2]})
+        second = microgrid.new_ev_charger_pool(priority=5, component_ids={evc_ids[2]})
+        results = {
+            pool: pool.power_distribution_results.new_receiver()
+            for pool in (first, second)
+        }
+        reports = [pool.power_status.new_receiver() for pool in (first, second)]
+        await self._patch_ev_pool_status(mocks, mocker)
+        await self._patch_power_distributing_actor(mocker)
+        for receiver in reports:
+            assert await self._recv_reports_until(
+                receiver, lambda report: report.bounds is not None
+            )
+
+        await first.propose_power(Power.from_watts(9000.0))
+        await second.propose_power(Power.from_watts(11_000.0))
+        for _ in range(3):
+            mock_time.shift(timedelta(seconds=60))
+            await asyncio.sleep(0.15)
+        powers = {call.args[0]: call.args[1] for call in set_power.call_args_list}
+        assert powers[evc_ids[0]] + powers[evc_ids[1]] == pytest.approx(9000.0)
+        assert powers[evc_ids[2]] == pytest.approx(11_000.0)
+        # The last charger is in no pool.
+        assert powers[evc_ids[3]] == 0.0
+
+        # Less power for one pool changes only its own chargers, even though the other
+        # pool has more power to take back.
+        set_power.reset_mock()
+        await first.propose_power(Power.from_watts(7000.0))
+        await asyncio.sleep(0.02)
+        assert {call.args[0] for call in set_power.call_args_list} <= {*evc_ids[:2]}
+        powers |= {call.args[0]: call.args[1] for call in set_power.call_args_list}
+        assert powers[evc_ids[0]] + powers[evc_ids[1]] == pytest.approx(7000.0)
+
+        # Each pool gets only the results for its own chargers.
+        for pool, component_ids in ((first, evc_ids[:2]), (second, evc_ids[2:3])):
+            count = 0
+            while (
+                result := await receive_timeout(results[pool], timeout=0.05)
+            ) is not Timeout:
+                assert isinstance(result, _power_distributing.Success)
+                assert result.request.component_ids == set(component_ids)
+                assert result.succeeded_components <= set(component_ids)
+                count += 1
+            assert count
+        traveller.stop()
+
+    async def test_throttling_is_only_for_the_pool(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """Only the chargers of a pool that uses more than its power are throttled."""
+        set_power = cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+        await self._init_ev_chargers(
+            mocks, active_powers=(8000.0, 8000.0, 5000.0, 8000.0)
+        )
+        evc_ids = mocks.microgrid.evc_ids
+        pool = microgrid.new_ev_charger_pool(priority=5, component_ids={evc_ids[2]})
+        reports = pool.power_status.new_receiver()
+        await self._patch_ev_pool_status(mocks, mocker)
+        await self._patch_power_distributing_actor(mocker)
+        assert await self._recv_reports_until(
+            reports, lambda report: report.bounds is not None
+        )
+        # All chargers are set to 0 W first.
+        await asyncio.sleep(0.15)
+        assert set_power.call_count == 4
+        set_power.reset_mock()
+
+        # All chargers together use more than that, but the one of the pool doesn't.
+        await pool.propose_power(Power.from_watts(6000.0))
+        await asyncio.sleep(0.02)
+        set_power.assert_not_called()
+
+        await pool.propose_power(Power.from_watts(4500.0))
+        await asyncio.sleep(0.02)
+        # 6 A on each of the three phases is the least that a car charges with.
+        assert [call.args for call in set_power.call_args_list] == [
+            (evc_ids[2], pytest.approx(3 * 6.0 * 220.0))
+        ]
+
+    async def test_request_replaces_those_that_share_chargers(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """A charger gets no more power from a request that was replaced for others."""
+        traveller = time_machine.travel(datetime(2012, 12, 12, tzinfo=timezone.utc))
+        mock_time = traveller.start()
+        set_power = cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+        await self._init_ev_chargers(mocks)
+        evc_ids = mocks.microgrid.evc_ids
+        pool = microgrid.new_ev_charger_pool(priority=5, component_ids={*evc_ids[:2]})
+        reports = pool.power_status.new_receiver()
+        await self._patch_ev_pool_status(mocks, mocker)
+        await self._patch_power_distributing_actor(mocker)
+        assert await self._recv_reports_until(
+            reports, lambda report: report.bounds is not None
+        )
+        await pool.propose_power(Power.from_watts(9000.0))
+        for _ in range(3):
+            mock_time.shift(timedelta(seconds=60))
+            await asyncio.sleep(0.15)
+
+        assert microgrid._data_pipeline._DATA_PIPELINE is not None
+        wrapper = microgrid._data_pipeline._DATA_PIPELINE._ev_power_wrapper
+        assert wrapper._power_distributing_actor is not None
+        manager = wrapper._power_distributing_actor._component_manager
+        # Without power for the one that has it all, the other one could get some.
+        powers = {call.args[0]: call.args[1] for call in set_power.call_args_list}
+        charging = [evc_id for evc_id, power in powers.items() if power]
+        assert len(charging) == 1
+        set_power.reset_mock()
+        await manager.distribute_power(
+            _power_distributing.Request(Power.zero(), set(charging))
+        )
+        await asyncio.sleep(0.02)
+        set_power.assert_called_once_with(charging[0], 0.0)
+        set_power.reset_mock()
+        for _ in range(3):
+            mock_time.shift(timedelta(seconds=60))
+            await asyncio.sleep(0.15)
+        set_power.assert_not_called()
         traveller.stop()
 
     async def test_failure_before_the_first_request(
