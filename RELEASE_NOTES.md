@@ -72,3 +72,5 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- The power manager for EV chargers no longer fails with a `KeyError` and restarts when setting an EV charger to 0 W fails at the start, before any actor has proposed a power.

@@ -260,3 +260,28 @@ class TestEVChargerPoolControl:
         assert stopped_evs[0][0] in [evc[0] for evc in evs_11040]
 
         traveller.stop()
+
+    async def test_failure_before_the_first_request(
+        self,
+        mocks: _Mocks,
+        mocker: MockerFixture,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Chargers that fail to go to 0 W at the start don't stop the power manager."""
+        set_power = cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+        set_power.side_effect = RuntimeError("failed at the start")
+        await self._patch_ev_pool_status(mocks, mocker)
+        pool = microgrid.new_ev_charger_pool(priority=5)
+        await self._init_ev_chargers(mocks)
+        reports = pool.power_status.new_receiver()
+        await asyncio.sleep(1.0)
+        assert set_power.call_count == 4
+        await pool.propose_power(Power.from_watts(1000.0))
+        report = await self._recv_reports_until(
+            reports, lambda r: r.target_power == Power.from_watts(1000.0)
+        )
+        assert report is not None
+        assert "Raised an unhandled exception" not in caplog.text

@@ -81,7 +81,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         self._target_power_channel = Broadcast[Request](name="target_power")
         self._target_power_tx = self._target_power_channel.new_sender()
         self._task: asyncio.Task[None] | None = None
-        self._latest_request: Request = Request(Power.zero(), set())
+        self._latest_request: Request | None = None
 
     @override
     def component_ids(self) -> collections.abc.Set[ComponentId]:
@@ -287,15 +287,19 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
                 self._evc_states.get(component_id).update_last_allocation(power, now)
 
             latest_target_powers.update(target_power_changes)
+            request = self._latest_request
             result = await _set_component_power(
-                request=self._latest_request,
+                request=request or Request(Power.zero(), set(target_power_changes)),
                 target_power=self._target_power,
                 allocations=target_power_changes,
                 api_request_timeout=self._api_power_request_timeout,
                 remaining_power=Power.zero(),
                 component_category="EV charger",
             )
-            await self._results_sender.send(result)
+            # A charger is set to 0 W when its first data comes, maybe before there is a
+            # request.  Nobody waits for that result.
+            if request is not None:
+                await self._results_sender.send(result)
 
     def _deallocate_unused_power(
         self, to_deallocate: Power
