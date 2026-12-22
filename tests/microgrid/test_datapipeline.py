@@ -136,6 +136,44 @@ async def test_actors_started(
     await datapipeline._stop()
 
 
+async def test_release_pool(mocker: MockerFixture) -> None:
+    """Releasing a pool stops its reference store, unless another pool uses it."""
+    grid = GridConnectionPoint(
+        id=ComponentId(1), microgrid_id=_MICROGRID_ID, rated_fuse_current=10_000
+    )
+    inverter = BatteryInverter(id=ComponentId(4), microgrid_id=_MICROGRID_ID)
+    battery = LiIonBattery(id=ComponentId(15), microgrid_id=_MICROGRID_ID)
+    MockMicrogridClient(
+        components={grid, inverter, battery},
+        connections={
+            ComponentConnection(source=grid.id, destination=inverter.id),
+            ComponentConnection(source=inverter.id, destination=battery.id),
+        },
+    ).initialize(mocker)
+    datapipeline = _DataPipeline(resampler_config=microgrid.EXAMPLE_RESAMPLER_CONFIG)
+
+    # pylint: disable=protected-access
+    first = datapipeline.new_battery_pool(priority=1, component_ids={battery.id})
+    second = datapipeline.new_battery_pool(priority=2, component_ids={battery.id})
+    store = first._pool_ref_store
+    assert second._pool_ref_store is store
+    stop = mocker.patch.object(store, "stop", wraps=store.stop)
+
+    await datapipeline.release_pool(first)
+    stop.assert_not_awaited()
+    assert datapipeline._battery_pool_reference_stores == {
+        frozenset({battery.id}): store
+    }
+
+    await datapipeline.release_pool(second)
+    stop.assert_awaited_once()
+    assert not datapipeline._battery_pool_reference_stores
+    third = datapipeline.new_battery_pool(priority=1, component_ids={battery.id})
+    assert third._pool_ref_store is not store
+
+    await datapipeline._stop()
+
+
 # pylint: disable-next=too-many-locals
 async def test_empty_component_ids_matches_none_in_either_call_order(
     mocker: MockerFixture,

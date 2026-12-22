@@ -47,6 +47,7 @@ if typing.TYPE_CHECKING:
     from ..timeseries.battery_pool._battery_pool_reference_store import (
         BatteryPoolReferenceStore,
     )
+    from ..timeseries.component_pool._component_pool import ComponentPool
     from ..timeseries.component_pool._component_pool_reference_store import (
         ComponentPoolReferenceStore,
     )
@@ -178,7 +179,8 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
         """The reference store class, component IDs and priority of each pool created.
 
         This is used to warn the user if they try to create a new pool of the same type
-        for the same set of component IDs, and with the same priority.
+        for the same set of component IDs, and with the same priority, and to stop a
+        reference store only when the last pool that uses it is released.
         """
 
     def frequency(self) -> GridFrequency:
@@ -569,6 +571,35 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
             priority=priority,
         )
 
+    async def release_pool(self, pool: ComponentPool[typing.Any, typing.Any]) -> None:
+        """Drop a pool that the SDK created for its own use, and stop its data streams.
+
+        The pool's reference store, with its tasks, is stopped and dropped once no
+        other pool uses it.  The pool itself is not stopped.
+        Pools that users create share the reference store of the pool if they are for
+        the same components, and they are never released, so their store stays.
+
+        Args:
+            pool: The pool, which must not be used any more.
+        """
+        # pylint: disable=protected-access
+        store: ComponentPoolReferenceStore = pool._pool_ref_store
+        ids = store.component_ids
+        self._known_pool_keys.discard((type(store), ids, pool._priority))
+        # pylint: enable=protected-access
+        if any(key[:2] == (type(store), ids) for key in self._known_pool_keys):
+            return
+        stores: tuple[dict[frozenset[ComponentId], typing.Any], ...] = (
+            self._battery_pool_reference_stores,
+            self._ev_charger_pool_reference_stores,
+            self._pv_pool_reference_stores,
+            self._steam_boiler_pool_reference_stores,
+        )
+        for by_ids in stores:
+            if by_ids.get(ids) is store:
+                del by_ids[ids]
+        await store.stop()
+
     def _data_sourcing_request_sender(self) -> Sender[ComponentMetricRequest]:
         """Return a Sender for sending requests to the data sourcing actor.
 
@@ -857,6 +888,19 @@ def new_steam_boiler_pool(
     return _get().new_steam_boiler_pool(
         priority=priority, component_ids=component_ids, name=name
     )
+
+
+async def _release_pool(pool: ComponentPool[typing.Any, typing.Any]) -> None:
+    """Drop a pool that the SDK created for its own use, and stop its data streams.
+
+    This calls `release_pool()` of the data pipeline instance.  The pool's reference
+    store, with its tasks, is stopped once no other pool uses it.  The pool itself is
+    not stopped.
+
+    Args:
+        pool: The pool, which must not be used any more.
+    """
+    await _get().release_pool(pool)
 
 
 def grid() -> Grid:
