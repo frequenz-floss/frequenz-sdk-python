@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
+from unittest import mock
 
 import async_solipsism
 import pytest
@@ -27,7 +28,7 @@ from frequenz.client.microgrid.component import (
 from pytest_mock import MockerFixture
 
 from frequenz.sdk import microgrid
-from frequenz.sdk.microgrid import _data_pipeline
+from frequenz.sdk.microgrid import _data_pipeline, connection_manager
 from frequenz.sdk.microgrid._data_pipeline import _DataPipeline
 from frequenz.sdk.timeseries.component_pool import ComponentPool
 
@@ -134,6 +135,21 @@ async def test_actors_started(
     assert datapipeline._battery_power_wrapper._power_distributing_actor.is_running
 
     await datapipeline._stop()
+
+
+async def test_matryoshka_batteries_with_overlapping_pools_not_supported() -> None:
+    """`allow_overlapping_pools` is refused for `MATRYOSHKA`, before connecting."""
+    with (
+        mock.patch.object(connection_manager, "initialize") as connect,
+        pytest.raises(ValueError, match="MATRYOSHKA yet"),
+    ):
+        await microgrid.initialize(
+            "grpc://localhost",
+            resampler_config=microgrid.EXAMPLE_RESAMPLER_CONFIG,
+            battery_power_manager_algorithm=microgrid.PowerManagerAlgorithm.MATRYOSHKA,
+            allow_overlapping_pools=True,
+        )
+    connect.assert_not_called()
 
 
 async def test_release_pool(mocker: MockerFixture) -> None:

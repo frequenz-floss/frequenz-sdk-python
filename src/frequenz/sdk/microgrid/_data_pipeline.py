@@ -101,6 +101,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
         resampler_config: ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig,
         api_power_request_timeout: timedelta = timedelta(seconds=5.0),
         battery_power_manager_algorithm: PowerManagerAlgorithm = PowerManagerAlgorithm.SHIFTING_MATRYOSHKA,  # noqa: E501
+        allow_overlapping_pools: bool = False,
     ) -> None:
         """Create a `DataPipeline` instance.
 
@@ -110,6 +111,8 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                 the microgrid API.
             battery_power_manager_algorithm: The power manager algorithm to use for
                 batteries.
+            allow_overlapping_pools: Whether to use the power manager for pools that
+                share components.  It is used only for batteries.
         """
         self._resampler_config: (
             ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig
@@ -128,6 +131,7 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
             power_manager_algorithm=battery_power_manager_algorithm,
             default_power=DefaultPower.ZERO,
             component_class=Battery,
+            allow_overlapping_pools=allow_overlapping_pools,
         )
         self._ev_power_wrapper = PowerWrapper(
             self._channel_registry,
@@ -486,6 +490,9 @@ class _DataPipeline:  # pylint: disable=too-many-instance-attributes
                     ),
                     min_update_interval=self._resampler_config.resampling_period,
                     component_ids=ref_store_key,
+                    allow_overlapping_pools=(
+                        self._battery_power_wrapper.allow_overlapping_pools
+                    ),
                 )
             )
 
@@ -674,6 +681,7 @@ async def initialize(
     resampler_config: ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig,
     api_power_request_timeout: timedelta = timedelta(seconds=5.0),
     battery_power_manager_algorithm: PowerManagerAlgorithm = PowerManagerAlgorithm.SHIFTING_MATRYOSHKA,  # noqa: E501
+    allow_overlapping_pools: bool = False,
 ) -> None:
     """Initialize a `DataPipeline` instance.
 
@@ -685,6 +693,8 @@ async def initialize(
             will be unavailable from the corresponding component pools.
         battery_power_manager_algorithm: The power manager algorithm to use for
             batteries.
+        allow_overlapping_pools: Whether to use the power manager for pools that
+            share components.  It is used only for batteries.
 
     Raises:
         RuntimeError: if the DataPipeline is already initialized.
@@ -694,7 +704,10 @@ async def initialize(
     if _DATA_PIPELINE is not None:
         raise RuntimeError("DataPipeline is already initialized.")
     _DATA_PIPELINE = _DataPipeline(
-        resampler_config, api_power_request_timeout, battery_power_manager_algorithm
+        resampler_config,
+        api_power_request_timeout,
+        battery_power_manager_algorithm,
+        allow_overlapping_pools,
     )
 
 

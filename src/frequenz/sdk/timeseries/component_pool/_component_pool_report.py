@@ -18,7 +18,8 @@ class ComponentPoolReport(typing.Protocol):
         """The currently set power for the components.
 
         When other pools share some of the components, this includes their power in the
-        shared ones.
+        shared ones.  It also includes the power measured on components that can't be
+        controlled, unless none of the pool's components can be.
         """
 
     @property
