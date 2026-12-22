@@ -309,6 +309,13 @@ The report from `power_status` is different from that of a single pool:
    proposal with the same priority can use the room first, and exclusion bounds can
    move it.
 
+#### Batteries that share an inverter
+
+The batteries behind an inverter are controlled together.  With this power manager,
+a battery pool that has some, but not all, of the batteries behind an inverter can't
+control power.  Its `propose_power`, `propose_charge`, `propose_discharge` and
+`power_status` raise a `ValueError`.  Its metrics still work.
+
 ### Working with other actors to control Batteries
 
 This section describes the details of the power manager's reconciliation

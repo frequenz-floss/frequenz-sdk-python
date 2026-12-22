@@ -8,14 +8,11 @@ underlying formula and metric calculator instances, but without having to
 specify their individual priorities with each request.
 """
 
-import asyncio
-
 from frequenz.quantities import Energy, Percentage, Power, Temperature
 from typing_extensions import override
 
-from ... import timeseries
 from ..._internal._channels import ReceiverFetcher
-from ...microgrid import _power_managing, connection_manager
+from ...microgrid import connection_manager
 from ...timeseries import Sample
 from .._base_types import SystemBounds
 from ..component_pool import ComponentPool
@@ -50,7 +47,7 @@ class BatteryPool(ComponentPool[BatteryPoolReferenceStore, BatteryPoolReport]):
     """
 
     async def propose_charge(self, power: Power | None) -> None:
-        """Set the given charge power for the batteries in the pool.
+        """Propose the given charge power for the batteries in the pool.
 
         Power values need to be positive values, indicating charge power.
 
@@ -69,23 +66,15 @@ class BatteryPool(ComponentPool[BatteryPoolReferenceStore, BatteryPoolReport]):
                 precedence as the target power.
 
         Raises:
-            ValueError: If the given power is negative.
+            ValueError: If the given power is negative, or if the pool can't control
+                the power of its batteries.
         """
         if power and power < Power.zero():
             raise ValueError("Charge power must be positive.")
-        await self._pool_ref_store.power_manager_requests_sender.send(
-            _power_managing.Proposal(
-                source_id=self._source_id,
-                preferred_power=power,
-                bounds=timeseries.Bounds(None, None),
-                component_ids=self._pool_ref_store.component_ids,
-                priority=self._priority,
-                creation_time=asyncio.get_running_loop().time(),
-            )
-        )
+        await self.propose_power(power)
 
     async def propose_discharge(self, power: Power | None) -> None:
-        """Set the given discharge power for the batteries in the pool.
+        """Propose the given discharge power for the batteries in the pool.
 
         Power values need to be positive values, indicating discharge power.
 
@@ -104,22 +93,34 @@ class BatteryPool(ComponentPool[BatteryPoolReferenceStore, BatteryPoolReport]):
                 precedence as the target power.
 
         Raises:
-            ValueError: If the given power is negative.
+            ValueError: If the given power is negative, or if the pool can't control
+                the power of its batteries.
         """
         if power:
             if power < Power.zero():
                 raise ValueError("Discharge power must be positive.")
             power = -power
-        await self._pool_ref_store.power_manager_requests_sender.send(
-            _power_managing.Proposal(
-                source_id=self._source_id,
-                preferred_power=power,
-                bounds=timeseries.Bounds(None, None),
-                component_ids=self._pool_ref_store.component_ids,
-                priority=self._priority,
-                creation_time=asyncio.get_running_loop().time(),
+        await self.propose_power(power)
+
+    @override
+    def _check_can_control_power(self) -> None:
+        """Raise an error if the pool has only some of the batteries of an inverter.
+
+        The power distributor refuses requests for only some of the batteries behind an
+        inverter.  If all pools that control power have whole inverter groups, all
+        buckets do too.  This isn't checked with the default power manager.
+
+        Raises:
+            ValueError: If an inverter of a battery in the pool also has batteries
+                outside the pool.
+        """
+        store = self._pool_ref_store
+        if store.allow_overlapping_pools and store.batteries_missing_from_pool:
+            raise ValueError(
+                f"This {store.get_pool_type_name()} can't control power. These "
+                + "batteries share an inverter with batteries in the pool, but are not "
+                + f"in it: {sorted(store.batteries_missing_from_pool)}"
             )
-        )
 
     @property
     @override

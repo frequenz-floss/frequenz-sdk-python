@@ -28,6 +28,7 @@
 
     With the new power manager:
 
+    - A battery pool whose component IDs include some, but not all, of the batteries behind an inverter can't control power, because the batteries behind an inverter are controlled together. Its `propose_power`, `propose_charge`, `propose_discharge` and `power_status` raise a `ValueError`; its metrics still work.
     - `power_distribution_results` streams a result for each bucket of the pool. When other pools share some of the pool's components, a bucket is only a part of the pool.
     - When no component of a bucket is usable, but some keep running, their measured power counts in the totals and bounds of the bucket's pools, so the other buckets make up for it. This doesn't work for a component that sends data as usual, but whose power requests fail, while no other component of its bucket works.
     - A proposal sent before its components have bounds is kept and used once its pool is in use (see the next point), instead of being ignored.
