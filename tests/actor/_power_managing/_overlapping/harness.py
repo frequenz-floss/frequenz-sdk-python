@@ -86,3 +86,12 @@ class Harness:
         bounds = self.algorithm.get_status(pool, priority).bounds
         assert bounds is not None
         return (bounds.lower.as_watts(), bounds.upper.as_watts())
+
+
+def broken_bounds_warning(priority: int, *component_ids: ComponentId) -> str:
+    """Return the warning about the broken bounds of a proposal for some components."""
+    return (
+        f"OverlappingPowerManagingActor: The bounds of actor-{priority} for component "
+        f"IDs {sorted(component_ids)} can't be kept outside the exclusion bounds of the "
+        "components."
+    )

@@ -15,13 +15,16 @@ from frequenz.quantities import Power
 
 from frequenz.sdk import timeseries
 from frequenz.sdk.microgrid._power_managing._base_classes import DefaultPower
+from frequenz.sdk.microgrid._power_managing._overlapping._bucket_algorithm import (
+    BucketAlgorithm,
+)
 from frequenz.sdk.microgrid._power_managing._overlapping._program import SolverError
 from frequenz.sdk.microgrid._power_managing._overlapping._shifting_matryoshka import (
     OverlappingShiftingMatryoshka,
 )
 
-from ....utils.power_managing import no_system_bounds, system_bounds
-from .harness import A, B, C, D, Harness, ids
+from ....utils.power_managing import no_system_bounds, proposal, system_bounds
+from .harness import A, B, C, D, Harness, broken_bounds_warning, ids
 
 
 @pytest.fixture
@@ -64,6 +67,37 @@ async def test_shifting_many_linked_pools(caplog: pytest.LogCaptureFixture) -> N
     assert set().union(*tester.targets) == set().union(
         *(map(ComponentId, pool) for pool, _, _ in pools)
     )
+
+
+async def test_shifting_second_method_of_the_solver(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The second method of the solver has an answer when the first one has none."""
+    numbers = {number: ComponentId(number) for number in range(2, 7)}
+    limits = {cid: 100_000.0 for cid in numbers.values()}
+    limits[numbers[4]] = 99_000.0
+    proposals: list[
+        tuple[set[int], float | None, tuple[float | None, float | None]]
+    ] = [
+        ({2, 3, 4, 5, 6}, 30_000.0, (105_067.75744007346, None)),
+        ({2, 3}, None, (None, -5_498.105970779666)),
+        ({2, 3, 4, 5, 6}, 186_000.0, (None, None)),
+        ({4}, 49_000.0, (None, None)),
+        ({3, 5}, -447_000.0, (None, None)),
+    ]
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {cid: (-limit, limit) for cid, limit in limits.items()},
+        [ids(*(numbers[n] for n in pool)) for pool, _, _ in proposals],
+        exclusion=(-5_000.0, 5_000.0),
+    )
+    for priority, (pool, power, bounds) in zip(range(5, 0, -1), proposals):
+        tester.algorithm.update_proposal(
+            proposal(ids(*(numbers[n] for n in pool)), priority, power, bounds)
+        )
+    tester.calculate()
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert len(tester.targets) == 5
 
 
 async def test_shifting_single_pool_uses_the_room_of_the_first_power() -> None:
@@ -341,6 +375,46 @@ async def test_shifting_infinite_bounds_limit_lower_priorities(
     assert total == pytest.approx(200.0 * sign)
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+async def test_shifting_minimum_above_exclusion_bounds_counts_for_others(
+    sign: float,
+) -> None:
+    """A minimum above the exclusion bounds counts in the bounds of a bigger pool."""
+    low, high = sorted((30.0 * sign, 110.0 * sign))
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (low, high), B: (-100.0, 100.0)},
+        [ids(A, B), ids(B)],
+        exclusion=(-20.0, 20.0),
+    )
+    algorithm = tester.algorithm
+    algorithm.update_bounds(ids(B), system_bounds(-100.0, 100.0))
+    bounds = (None, 45.0) if sign > 0 else (-45.0, None)
+    tester.propose(ids(A, B), priority=5, power=None, bounds=bounds)
+    tester.propose(ids(B), priority=3, power=80.0 * sign)
+    assert tester.target(B) == pytest.approx(15.0 * sign)
+
+
+@pytest.mark.parametrize("exclusion", [(0.0, 0.0), (-100.0 / 3, 100.0 / 3)], ids=str)
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+async def test_shifting_targets_are_not_rounded_past_the_bounds(
+    exclusion: tuple[float, float], sign: float
+) -> None:
+    """Targets at the edge of the bounds keep them exactly, in spite of rounding."""
+    limit = 200.0 / 3
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-limit, limit), B: (-limit, limit)},
+        [ids(A, B), ids(B)],
+        exclusion=exclusion,
+    )
+    tester.propose(ids(A, B), priority=5, power=500.0 * sign)
+    assert (tester.target(A), tester.target(B)) == (limit * sign, limit * sign)
+    if exclusion[1]:
+        tester.propose(ids(A, B), priority=5, power=30.0 * sign)
+        assert sorted(abs(tester.target(cid)) for cid in (A, B)) == [0.0, exclusion[1]]
+
+
 async def test_bucket_with_unavailable_first_bounds_takes_no_power() -> None:
     """A bucket gets 0 W if the first system bounds it receives are unavailable.
 
@@ -418,6 +492,143 @@ async def test_shifting_logs_linked_pools_together(
     ]
 
 
+async def test_shifting_logs_only_powers_and_missed_bounds(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without a power there is no line, and missed bounds are warned about."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (0.0, 100.0), B: (0.0, 100.0)},
+        [ids(A, B), ids(A)],
+        exclusion=(0.0, 40.0),
+    )
+    package = BucketAlgorithm.__module__.rpartition(".")[0]
+    with caplog.at_level(logging.INFO, logger=package):
+        tester.propose(ids(A, B), priority=2, power=None, bounds=(0.0, None))
+        assert not caplog.messages
+        tester.propose(ids(A, B), priority=2, power=30.0, bounds=(20.0, 35.0))
+    assert broken_bounds_warning(2, A, B) in caplog.messages
+
+
+async def test_shifting_exclusion_keeps_bounds() -> None:
+    """Moving powers out of exclusion bounds keeps the bounds of a pool."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-10.0, 10.0)},
+        [ids(A, B), ids(B)],
+        exclusion=(-5.0, 5.0),
+    )
+    tester.propose(ids(A, B), priority=10, power=12.0, bounds=(None, 12.0))
+    # An even split gives B 1.1 W, inside its exclusion bounds, so B goes to 0 W and A
+    # makes up for it.
+    assert tester.target(A) == pytest.approx(12.0)
+    assert tester.target(B) == pytest.approx(0.0)
+    assert tester.allocated(ids(A, B), 10) == pytest.approx(12.0)
+
+
+async def test_shifting_exclusion_keeps_power_of_other_pool() -> None:
+    """Moving a power out of exclusion bounds keeps the power of all pools.
+
+    An even split gives A, B and C 15 W each.  That is inside the exclusion bounds of
+    A, so A goes to 20 W, the nearest power outside them.  B makes up for it in {A, B},
+    and C for B in {B, C}.
+    """
+
+    def run(exclusion: tuple[float, float]) -> Harness:
+        tester = Harness(
+            OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+            {A: (-100.0, 100.0), B: (-100.0, 100.0), C: (-100.0, 100.0)},
+            [ids(A, B), ids(B, C)],
+        )
+        tester.algorithm.update_bounds(ids(A), system_bounds(-100.0, 100.0, exclusion))
+        tester.propose(ids(A, B), priority=2, power=25.0)
+        tester.propose(ids(B, C), priority=1, power=20.0)
+        return tester
+
+    free = run((0.0, 0.0))
+    assert [free.target(cid) for cid in (A, B, C)] == pytest.approx([15.0, 15.0, 15.0])
+    moved = run((-20.0, 20.0))
+    assert moved.target(A) == pytest.approx(20.0)
+    assert moved.target(A) + moved.target(B) + moved.target(C) == pytest.approx(45.0)
+    for priority, pool in ((2, ids(A, B)), (1, ids(B, C))):
+        assert moved.allocated(pool, priority) == free.allocated(pool, priority)
+
+
+async def test_shifting_exclusion_adds_no_circulating_power() -> None:
+    """Moving out of exclusion bounds doesn't charge one bucket from another.
+
+    An even split gives A and D 31 W each.  That is inside the exclusion bounds of D,
+    so one of them takes all 62 W, and the other one and B get 0 W.
+    """
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (0.0, 100.0), B: (-100.0, 50.0), D: (0.0, 100.0)},
+        [ids(A), ids(A, B), ids(A, D)],
+    )
+    tester.algorithm.update_bounds(ids(A), system_bounds(0.0, 100.0, (0.0, 29.0)))
+    tester.algorithm.update_bounds(ids(D), system_bounds(0.0, 100.0, (0.0, 54.0)))
+    tester.propose(ids(A, D), priority=8, power=62.0)
+    tester.propose(ids(A, B), priority=2, power=0.0)
+    assert tester.target(B) == pytest.approx(0.0)
+    assert sorted([tester.target(A), tester.target(D)]) == pytest.approx([0.0, 62.0])
+
+
+async def test_shifting_exclusion_misses_powers_before_it_adds_circulating_power(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A proposal rather misses its power than makes one bucket charge from another.
+
+    The bounds of {A, B} need A at -13 W or below, outside its exclusion bounds.  C
+    could make up for it with 56 W, but would charge from A then, so C gets 0 W, and
+    {A, C} misses its 5 W.
+    """
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-50.0, 200.0), B: (0.0, 0.0), C: (-150.0, 400.0)},
+        [ids(A, B), ids(A, C)],
+    )
+    tester.algorithm.update_bounds(ids(A), system_bounds(-50.0, 200.0, (-13.0, 7.0)))
+    tester.algorithm.update_bounds(ids(C), system_bounds(-150.0, 400.0, (-56.0, 56.0)))
+    with caplog.at_level(logging.WARNING):
+        tester.propose(ids(A, B), priority=5, power=None, bounds=(-41.0, -9.0))
+        tester.propose(ids(A, C), priority=2, power=5.0)
+    assert tester.target(A) == pytest.approx(-13.0, abs=1e-3)
+    assert tester.target(C) == pytest.approx(0.0, abs=1e-3)
+    assert not caplog.messages
+
+
+@pytest.mark.parametrize("power, total", [(0.01, 0.0), (4.0, 0.0), (6.0, 10.0)])
+async def test_shifting_small_power_does_not_circulate(
+    power: float, total: float
+) -> None:
+    """A power inside the exclusion bounds doesn't charge one bucket from another."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-100.0, 100.0)},
+        [ids(A, B), ids(A)],
+        exclusion=(-10.0, 10.0),
+    )
+    tester.propose(ids(A, B), priority=1, power=power)
+    assert sorted((tester.target(A), tester.target(B))) == pytest.approx([0.0, total])
+
+
+async def test_shifting_bucket_without_power_counts_outside_exclusion_bounds() -> None:
+    """A bucket that can't be at 0 W counts with the power that it really gets.
+
+    A gets 20 W, the nearest power to 0 W, so the upper bound of {A, B} leaves B -5 W.
+    """
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (10.0, 110.0), B: (-100.0, 100.0)},
+        [ids(A, B), ids(B)],
+    )
+    tester.algorithm.update_bounds(ids(A), system_bounds(10.0, 110.0, (-20.0, 20.0)))
+    tester.propose(ids(A, B), priority=5, power=None, bounds=(None, 15.0))
+    tester.propose(ids(B), priority=3, power=50.0)
+    assert (tester.target(A), tester.target(B)) == pytest.approx((20.0, -5.0))
+    assert tester.bounds(ids(B), 3)[1] == pytest.approx(-5.0)
+
+
 async def test_shifting_warns_about_unused_proposals(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -473,6 +684,42 @@ async def test_shifting_report_without_usable_components() -> None:
     assert algorithm.get_status(ids(A), 1).bounds == timeseries.Bounds(
         Power.zero(), Power.zero()
     )
+
+
+@pytest.mark.parametrize("power", [None, 0.0])
+async def test_shifting_only_the_highest_priority_can_make_power_circulate(
+    power: float | None,
+) -> None:
+    """The bounds of the second priority don't make one bucket charge from another."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-100.0, 100.0)},
+        [ids(A), ids(A, B)],
+        exclusion=(-10.0, 10.0),
+    )
+    tester.propose(ids(A, B), priority=10, power=power, bounds=(-100.0, 100.0))
+    tester.propose(ids(A, B), priority=9, power=None, bounds=(4.0, 4.0))
+    tester.propose(ids(A, B), priority=5, power=4.0)
+    tester.propose(ids(A), priority=1, power=None, bounds=(-100.0, 100.0))
+    assert tester.target(A) == pytest.approx(0.0, abs=1e-3)
+    assert tester.target(B) == pytest.approx(0.0, abs=1e-3)
+
+
+async def test_shifting_equal_highest_priorities_can_make_power_circulate() -> None:
+    """The bounds of all proposals with the highest priority rank first."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-100.0, 100.0)},
+        [ids(A), ids(A, B)],
+        exclusion=(-10.0, 10.0),
+    )
+    for source_id, bounds in (("b", (-100.0, 100.0)), ("a", (4.0, 4.0))):
+        tester.algorithm.update_proposal(
+            proposal(ids(A, B), 10, None, bounds, source_id=source_id)
+        )
+    tester.propose(ids(A, B), priority=5, power=4.0)
+    tester.propose(ids(A), priority=1, power=None, bounds=(-100.0, 100.0))
+    assert tester.target(A) + tester.target(B) == pytest.approx(4.0)
 
 
 def test_shifting_refuses_other_default_powers() -> None:

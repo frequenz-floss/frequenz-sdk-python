@@ -23,6 +23,13 @@ _WATTS_PER_UNIT = 1024.0
 _SHARE_TOLERANCE = 1e-9
 """Shares of a range closer than this are treated as equal."""
 
+_MAX_TRIES = 300
+"""How many sides of exclusion bounds one search tries at most.
+
+After that, the best powers found so far are used.  If there are none, there is no
+answer.
+"""
+
 _TIME_LIMIT = 1.0
 """How long HiGHS can take to solve a program once, in seconds."""
 
@@ -59,11 +66,17 @@ _Range = tuple[float, float]
 class Rank(enum.IntEnum):
     """How important a goal is.  The goals with the first rank are kept first."""
 
+    MOST_IMPORTANT = 0
+    """More important than all others.
+
+    Only such goals can make one component feed another to get out of exclusion bounds.
+    """
+
     NORMAL = 1
     """The rank of most goals."""
 
     LEAST_IMPORTANT = 2
-    """Less important than all others, like the limits on one direction."""
+    """Less important than all others, like most limits on one direction."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -75,6 +88,49 @@ class Goal:
 
     rank: Rank = Rank.NORMAL
     """How important the limit is."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Sides:
+    """The ranges that a power with exclusion bounds can take."""
+
+    row: int
+    """The row of the program that limits the power to one of the ranges."""
+
+    ranges: list[_Range]
+    """The ranges: 0 W, and what the bounds allow on each side."""
+
+    def by_distance(self, value: float) -> list[tuple[float, _Range]]:
+        """Return the ranges with their distance from a value, the nearest first."""
+        return sorted(
+            (max(low - value, value - high, 0.0), (low, high))
+            for low, high in self.ranges
+        )
+
+
+def allowed_ranges(bounds: _Range, exclusion: _Range | None) -> list[_Range]:
+    """Return the ranges of the powers within bounds and outside exclusion bounds.
+
+    0 W counts as outside the exclusion bounds.
+    """
+    if exclusion is None:
+        return [bounds]
+    lower, upper = bounds
+    ranges = [(0.0, 0.0)] if lower <= 0.0 <= upper else []
+    if lower <= exclusion[0]:
+        ranges.append((lower, min(upper, exclusion[0])))
+    if exclusion[1] <= upper:
+        ranges.append((max(lower, exclusion[1]), upper))
+    return ranges
+
+
+def nearest_in_ranges(power: float, ranges: abc.Iterable[_Range]) -> float:
+    """Return the closest power in some ranges, or 0 W if there are no ranges."""
+    return min(
+        (min(max(power, low), high) for low, high in ranges),
+        key=lambda found: abs(found - power),
+        default=0.0,
+    )
 
 
 def _sum_weights(
@@ -97,7 +153,7 @@ def _sum_weights(
 
 
 class SolverError(Exception):
-    """The solver gave no answer."""
+    """The solver gave no answer, or the search ended before it found any powers."""
 
 
 class Program:
@@ -125,6 +181,8 @@ class Program:
         """The last value found for each column."""
         self._goals: list[tuple[int, Goal]] = []
         """The goals, with the row of the program that holds the limit of each."""
+        self._sides: dict[Variable, _Sides] = {}
+        self._tries = 0
 
     def add_power(self, lower: float = -math.inf, upper: float = math.inf) -> Variable:
         """Add an unknown power within a range."""
@@ -137,7 +195,7 @@ class Program:
             self.limit([power], lower, upper)
         return power
 
-    def limit(
+    def limit(  # pylint: disable=too-many-arguments
         self,
         powers: abc.Iterable[Variable],
         lower: float,
@@ -165,6 +223,7 @@ class Program:
         powers: abc.Iterable[Variable],
         positive: bool,
         upper: float,
+        rank: Rank = Rank.LEAST_IMPORTANT,
     ) -> None:
         """Limit how much power goes in one direction, without its sign.
 
@@ -172,7 +231,7 @@ class Program:
         """
         terms = {power.column(positive): 1.0 for power in powers}
         row = self._add_row(terms, 0.0, upper / _WATTS_PER_UNIT)
-        self._goals.append((row, Goal(rank=Rank.LEAST_IMPORTANT)))
+        self._goals.append((row, Goal(rank=rank)))
 
     def range(self, powers: abc.Collection[Variable]) -> _Range | None:
         """Return the lowest and highest sum of the given powers.
@@ -253,6 +312,58 @@ class Program:
             self._highs.changeRowBounds(row, -math.inf, math.inf)
         return {power: round(power.value(self._values), 6) + 0.0 for power in powers}
 
+    def move_out_of_exclusion_bounds(
+        self,
+        current: abc.Mapping[Variable, float],
+        exclusions: abc.Mapping[Variable, _Range],
+    ) -> list[str]:
+        """Limit powers to 0 W or to one side of their exclusion bounds.
+
+        The sides are those that move the powers the least in total, among those tried.
+        If no sides keep all goals, each goal is missed by as little as possible, from
+        the first one.
+
+        So that no component feeds another because of exclusion bounds, the powers in
+        the direction opposite to the total may not grow.  Only the most important goals
+        and the ranges of the powers rank above this.
+
+        Args:
+            current: The powers to stay close to.
+            exclusions: The exclusion bounds of the powers that have them.
+
+        Returns:
+            The names of the missed goals.
+        """
+        moves = [self.add_power() for _ in current]
+        for move, (power, value) in zip(moves, current.items()):
+            self.limit([power], value, value, minus=[move])
+        for power, exclusion in exclusions.items():
+            self._add_sides(power, exclusion)
+        self._limit_smaller_direction(current)
+        costs = {column: 1.0 for move in moves for column in move}
+        missed: list[str] = []
+        if self._minimize(costs) is None:
+            missed = self.relax_goals()
+            self._minimize(costs, start_from_last=True)
+        for power, sides in self._sides.items():
+            _, (lower, upper) = sides.by_distance(power.value(self._values))[0]
+            self._limit_row(sides.row, lower, upper)
+        self._sides = {}
+        return missed
+
+    def _limit_smaller_direction(self, current: abc.Mapping[Variable, float]) -> None:
+        """Don't let the direction with less power get more than it has now.
+
+        The goal for this comes right after the most important ones.
+        """
+        up = math.fsum(value for value in current.values() if value > 0.0)
+        down = -math.fsum(value for value in current.values() if value < 0.0)
+        for positive, most in ((True, up), (False, down)):
+            if most <= min(up, down):
+                self.limit_in_direction(
+                    current, positive, most + 10 * EPSILON, Rank.MOST_IMPORTANT
+                )
+
     def relax_goals(self) -> list[str]:
         """Loosen the goals that can't all be kept.
 
@@ -261,8 +372,8 @@ class Program:
         Returns:
             The names of the missed goals that have one.
 
-        Raises:  # noqa: DOC502
-            SolverError: If the solver has no answer.
+        Raises:
+            SolverError: If the solver has no answer, or no powers were found.
         """
         goals = sorted(self._goals, key=lambda item: item[1].rank)
         slacks: list[tuple[int, int]] = []
@@ -276,8 +387,13 @@ class Program:
         for (_, goal), columns in zip(goals, slacks):
             least: float | None = 0.0
             if not solved or any(self._values[column] > 0.0 for column in columns):
-                least = self._minimize(dict.fromkeys(columns, 1.0))
-            assert least is not None, "Without goals, there are always powers."
+                least = self._minimize(
+                    dict.fromkeys(columns, 1.0), start_from_last=solved
+                )
+            if least is None:
+                # Without goals there are always powers, but the search for them can end
+                # before it has tried enough sides.
+                raise SolverError("Too many powers with exclusion bounds")
             solved = True
             if goal.name and least * _WATTS_PER_UNIT > 1e3 * EPSILON:
                 missed.append(goal.name)
@@ -288,6 +404,18 @@ class Program:
                 max(0.0, least) * (1.0 + 1e-6) + EPSILON / _WATTS_PER_UNIT,
             )
         return list(dict.fromkeys(missed))
+
+    def _add_sides(self, power: Variable, exclusion: _Range) -> None:
+        """Keep a power out of its exclusion bounds, if its range allows that."""
+        if ranges := allowed_ranges(self._ranges[power], exclusion):
+            row = self._add_row(_sum_weights([power]), -math.inf, math.inf)
+            self._sides[power] = _Sides(row, ranges)
+
+    def _limit_row(self, row: int, lower: float, upper: float) -> None:
+        """Change the limits of a row, in watts."""
+        self._highs.changeRowBounds(
+            row, lower / _WATTS_PER_UNIT, upper / _WATTS_PER_UNIT
+        )
 
     def _add_column(self, upper: float = math.inf) -> int:
         """Add a column that is at least 0, in the unit of the program."""
@@ -308,21 +436,72 @@ class Program:
         )
         return int(self._highs.getNumRow()) - 1
 
-    def _minimize(self, costs: abc.Mapping[int, float]) -> float | None:
-        """Return the lowest cost, or `None` if no powers keep the limits."""
+    def _minimize(
+        self, costs: abc.Mapping[int, float], *, start_from_last: bool = False
+    ) -> float | None:
+        """Find and store the powers with the lowest cost, and return that cost.
+
+        Args:
+            costs: The cost of each column.
+            start_from_last: Whether to look only for better powers than the last ones,
+                which must keep the limits.
+
+        Returns:
+            The lowest cost found, or `None` if no powers that keep the limits were
+                found.
+        """
         size = len(self._values)
         dense = np.zeros(size)
         for column, cost in costs.items():
             dense[column] = cost
         self._highs.changeColsCost(size, np.arange(size, dtype=np.int32), dense)
-        best = self._solve()
+        self._tries = 0
+        last = float(dense @ self._values), self._values
+        best = self._search(self._sides, last if start_from_last else None)
         if best is None:
             return None
         cost, self._values = best
         return cost
 
+    def _search(
+        self,
+        sides: abc.Mapping[Variable, _Sides],
+        best: tuple[float, list[float]] | None,
+    ) -> tuple[float, list[float]] | None:
+        """Find the lowest cost with every power on some side of its exclusion bounds.
+
+        The powers are left free first.  If one is inside its exclusion bounds then, its
+        sides are tried one after the other, the nearest first.
+
+        Args:
+            sides: The sides of the powers that are still free.
+            best: The lowest cost found so far, and its columns.
+
+        Returns:
+            The lowest cost and its columns, or `best` if it isn't any lower.
+        """
+        found = self._solve()
+        if found is None or (best is not None and found[0] >= best[0] - 1e-9):
+            return best
+        _, values = found
+        nearest = {
+            power: own.by_distance(power.value(values)) for power, own in sides.items()
+        }
+        worst = max(nearest, key=lambda power: nearest[power][0][0], default=None)
+        if worst is None or nearest[worst][0][0] <= EPSILON:
+            return found
+        rest = {power: own for power, own in sides.items() if power != worst}
+        for _, (lower, upper) in nearest[worst]:
+            if self._tries >= _MAX_TRIES:
+                break
+            self._tries += 1
+            self._limit_row(sides[worst].row, lower, upper)
+            best = self._search(rest, best)
+        self._limit_row(sides[worst].row, -math.inf, math.inf)
+        return best
+
     def _solve(self) -> tuple[float, list[float]] | None:
-        """Find the lowest cost.
+        """Find the lowest cost, without checking exclusion bounds.
 
         Returns:
             The cost and the values, or `None` if no powers keep the limits.

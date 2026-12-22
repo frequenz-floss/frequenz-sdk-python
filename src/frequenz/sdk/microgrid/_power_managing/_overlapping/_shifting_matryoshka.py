@@ -17,7 +17,7 @@ below them:
   these bounds, in the buckets of its pool.
 
 A proposal has power against its own direction only as far as the limits need it.  In
-the end, the most even split is used.
+the end, the most even split is used, and powers inside exclusion bounds are moved out.
 """
 
 from __future__ import annotations
@@ -46,8 +46,11 @@ from ._buckets import Bucket
 from ._program import (
     Goal,
     Program,
+    Rank,
     SolverError,
     Variable,
+    allowed_ranges,
+    nearest_in_ranges,
 )
 
 _logger = logging.getLogger(__name__)
@@ -124,7 +127,14 @@ class _Split:
                     self.parts_in(other.buckets, above),
                     other.limit[0] - others,
                     other.limit[1] - others,
-                    goal=Goal(bounds_name(other.proposal)),
+                    goal=Goal(
+                        bounds_name(other.proposal),
+                        (
+                            Rank.MOST_IMPORTANT
+                            if other.proposal.priority == placed[0].proposal.priority
+                            else Rank.NORMAL
+                        ),
+                    ),
                 )
             if power is not None:
                 parts = self._parts[index].values()
@@ -186,8 +196,9 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
             (bucket,) = linked_pools.buckets
             targets = {bucket: self._single_target(bucket, placed)}
         else:
-            powers = self._split_evenly(placed, linked_pools.buckets)
+            powers, missed = self._split_evenly(placed, linked_pools.buckets)
             targets = {b: Power.from_watts(power) for b, power in powers.items()}
+            warnings += missed
         allocated: _AllocatedPowers = {}
         for item in placed:
             if item.power is not None:
@@ -289,7 +300,7 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
 
     def _split_evenly(
         self, placed: list[_PlacedProposal], buckets: abc.Set[Bucket]
-    ) -> dict[Bucket, float]:
+    ) -> tuple[dict[Bucket, float], list[str]]:
         """Split the powers of linked pools as evenly as possible.
 
         Args:
@@ -297,7 +308,8 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
             buckets: The buckets of the pools.
 
         Returns:
-            The power of each bucket.
+            The power of each bucket, and a warning for each of the bounds that
+                exclusion bounds break.
         """
         ranges = {b: self._inclusion_range(b) for b in sorted(buckets, key=min)}
         split = _Split(ranges, self._powers_without_proposals(ranges), placed)
@@ -305,17 +317,21 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
         for bucket, power in powers.items():
             if parts := split.parts_in([bucket]):
                 split.program.limit([power], 0.0, 0.0, minus=parts)
-        values = split.program.spread_evenly(powers.values())
-        return {bucket: values[power] for bucket, power in powers.items()}
+        values, missed = self._final_powers(split.program, powers)
+        return {bucket: values[power] for bucket, power in powers.items()}, missed
 
     def _powers_without_proposals(
         self, buckets: abc.Iterable[Bucket]
     ) -> dict[Bucket, float]:
         """Return the power that each bucket has if no proposal sets one."""
         return {
-            bucket: min(max(0.0, lower), upper)
+            bucket: nearest_in_ranges(
+                0.0,
+                allowed_ranges(
+                    self._inclusion_range(bucket), self._exclusion_range(bucket)
+                ),
+            )
             for bucket in buckets
-            for lower, upper in [self._inclusion_range(bucket)]
         }
 
     def _single_target(self, bucket: Bucket, placed: list[_PlacedProposal]) -> Power:

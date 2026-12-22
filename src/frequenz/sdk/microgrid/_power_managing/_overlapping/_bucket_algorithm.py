@@ -19,7 +19,14 @@ from frequenz.quantities import Power
 from .... import timeseries
 from .._base_classes import DefaultPower, Proposal, _Report
 from ._buckets import Bucket, linked_buckets, partition
-from ._program import SolverError
+from ._program import (
+    EPSILON,
+    Program,
+    SolverError,
+    Variable,
+    allowed_ranges,
+    nearest_in_ranges,
+)
 
 if typing.TYPE_CHECKING:
     from ....timeseries._base_types import SystemBounds
@@ -61,7 +68,7 @@ class _Allocation:
     allocated_powers: _AllocatedPowers
 
     warnings: list[str]
-    """What to log about proposals that are not used."""
+    """What to log about proposals that are not used, or not fully."""
 
 
 @dataclasses.dataclass
@@ -490,6 +497,53 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             if not linked_pools.buckets.isdisjoint(buckets)
         ]
 
+    def _final_powers(
+        self, program: Program, powers: dict[Bucket, Variable]
+    ) -> tuple[dict[Variable, float], list[str]]:
+        """Spread the power evenly over buckets, outside their exclusion bounds.
+
+        Args:
+            program: The program.
+            powers: The program's power for each bucket.
+
+        Returns:
+            The value of each of these powers, and a warning for each goal that is
+                missed.
+        """
+        values = program.spread_evenly(powers.values())
+        missed: list[str] = []
+        exclusions = {
+            power: exclusion
+            for bucket, power in powers.items()
+            if (exclusion := self._exclusion_range(bucket)) is not None
+        }
+        if any(
+            low + EPSILON < values[power] < high - EPSILON
+            and abs(values[power]) > EPSILON
+            for power, (low, high) in exclusions.items()
+        ):
+            missed = program.move_out_of_exclusion_bounds(
+                {power: values[power] for power in powers.values()}, exclusions
+            )
+            values = program.spread_evenly(powers.values())
+        for bucket, power in powers.items():
+            values[power] = self._accepted_power(bucket, values[power])
+        return values, [
+            f"{name} can't be kept outside the exclusion bounds of the components."
+            for name in missed
+        ]
+
+    def _accepted_power(self, bucket: Bucket, power: float) -> float:
+        """Return the nearest power that the power distributor accepts for a bucket.
+
+        It rejects powers inside the exclusion bounds, except 0 W, even if only a
+        rounding error puts them there.
+        """
+        ranges = allowed_ranges(
+            self._inclusion_range(bucket), self._exclusion_range(bucket)
+        )
+        return nearest_in_ranges(power, [(0.0, 0.0), *ranges])
+
     def _log_new_warnings(self, warnings: dict[frozenset[Bucket], list[str]]) -> None:
         """Log the warnings that the last calculation didn't have, and keep them all.
 
@@ -514,6 +568,20 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         if (bounds := self._bounds[bucket].inclusion_bounds) is None:
             return 0.0, 0.0
         return bounds.lower.as_watts(), bounds.upper.as_watts()
+
+    def _exclusion_range(self, bucket: Bucket) -> tuple[float, float] | None:
+        """Return the exclusion bounds of a bucket in watts.
+
+        Args:
+            bucket: The bucket.
+
+        Returns:
+            The exclusion bounds, or `None` if there are none or they are empty.
+        """
+        exclusion = self._bounds[bucket].exclusion_bounds
+        if exclusion is None or exclusion.lower == exclusion.upper == Power.zero():
+            return None
+        return exclusion.lower.as_watts(), exclusion.upper.as_watts()
 
     def _total_exclusion_bounds(
         self, buckets: typing.Iterable[Bucket]
