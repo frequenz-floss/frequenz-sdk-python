@@ -2961,6 +2961,11 @@ default powers immediately.  These are:</p>
 </tr>
 </tbody>
 </table>
+<p>When there are proposals but none of them sets a power, the components get their
+default power, within the bounds set by the proposals.  If the available powers are all
+outside those bounds, the components get the closest available power.  If only powers
+inside the exclusion bounds are left, they get zero.  The bounds set by the proposals
+don't change a default power of zero.</p>
 
 
 
