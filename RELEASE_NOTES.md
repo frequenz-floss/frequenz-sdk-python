@@ -45,6 +45,8 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 
 - Applications that control a microgrid and relied on the 3-period mean of the old defaults to tolerate gaps in the data should use the new `microgrid.latest_window_mean()` with a `max_data_age_in_periods` bigger than 1.0. Its values are noisier than the old 3-period mean, as they are not averaged over several periods anymore, so controllers that relied on that smoothing will see more noise. `microgrid.EXAMPLE_RESAMPLER_CONFIG` shows a configuration like this.
 
+- An EV charger gets power only from the pools that it is in. Before, the power that was set for one pool was distributed to all EV chargers. Applications that relied on this need to create a pool with all EV chargers that should charge, for example with `microgrid.new_ev_charger_pool()` without `component_ids`. See the bug fixes.
+
 ## New Features
 
 <!-- Here goes the main new features and examples or instructions on how to use them -->
@@ -76,3 +78,7 @@ This release adds `ResamplerConfig3`, a resampler configuration with defaults th
 - The resampler no longer logs a warning at every resampling while a timeseries has no relevant samples. It logs it once when the samples stop, and logs when they are back, with the number of windows without them.
 
 - The resampler no longer fails when `max_data_age_in_periods` is so big that the oldest relevant timestamp can't be represented. All samples are relevant then.
+
+- The power manager for EV chargers no longer fails with a `KeyError` and restarts when setting an EV charger to 0 W fails at the start, before any actor has proposed a power.
+
+- Several EV charger pools without shared chargers no longer overwrite each other's power. Before, the last power that was set for any pool was used for all EV chargers together. Now each pool's power is distributed only to its own chargers. Chargers that are in no pool with a power yet stay at 0 W.
