@@ -4,7 +4,7 @@
 """Aggregate the system bounds of a pool of components."""
 
 from collections import abc
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol
 
 from frequenz.quantities import Power
@@ -73,3 +73,36 @@ def aggregate_system_bounds(
             upper=total(lambda data: data.active_power_exclusion_upper_bound),
         ),
     )
+
+
+def bounds_to_send(
+    last: SystemBounds | None, new: SystemBounds | None
+) -> SystemBounds | None:
+    """Return the system bounds that a bounds tracker sends next, if any.
+
+    Bounds are sent when they differ from the last ones sent.  When no usable component
+    is left, bounds without inclusion and exclusion bounds are sent once, so that the
+    last ones don't stay, unless no bounds were sent yet.
+
+    Args:
+        last: The last bounds sent, or `None` if none were sent yet.
+        new: The current bounds, or `None` if no component is usable.
+
+    Returns:
+        The bounds to send, or `None` if there is nothing to send.
+    """
+    if new is None:
+        if last is None:
+            return None
+        new = SystemBounds(
+            timestamp=datetime.now(tz=timezone.utc),
+            inclusion_bounds=None,
+            exclusion_bounds=None,
+        )
+    if (
+        last is not None
+        and last.inclusion_bounds == new.inclusion_bounds
+        and last.exclusion_bounds == new.exclusion_bounds
+    ):
+        return None
+    return new

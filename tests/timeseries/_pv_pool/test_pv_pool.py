@@ -26,6 +26,8 @@ from frequenz.sdk.timeseries.pv_pool._system_bounds_tracker import (
     PVSystemBoundsTracker,
 )
 
+from ...utils.bounds_tracker import check_bounds_go_away_once
+from ...utils.component_data_wrapper import InverterDataWrapper
 from ...utils.unreachable_power import UnreachablePowerFeeder
 
 
@@ -171,3 +173,16 @@ async def test_bounds_tracker_tracks_unreachable_power_again_on_restart(
         await feeder.wait_for_formulas(2)
     finally:
         await cancel_and_await(run)
+
+
+async def test_bounds_tracker_drops_bounds_without_usable_inverters(
+    mocker: MockerFixture,
+) -> None:
+    """A message without bounds is sent once when no PV inverter is usable any more."""
+    await check_bounds_go_away_once(
+        mocker,
+        data_type=InverterData,
+        wrapper=InverterDataWrapper,
+        new_tracker=PVSystemBoundsTracker,
+        inclusion=(-1000.0, 0.0),
+    )

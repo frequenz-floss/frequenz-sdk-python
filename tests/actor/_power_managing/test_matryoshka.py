@@ -524,3 +524,26 @@ async def test_matryoshka_none_proposals() -> None:
         expected=20.0,
         batteries=overlapping_batteries,
     )
+
+
+async def test_matryoshka_no_system_bounds() -> None:
+    """When the system bounds become unavailable, a proposed power is reduced to 0 W."""
+    components = frozenset({ComponentId(2)})
+    inclusion = timeseries.Bounds(Power.from_watts(-100.0), Power.zero())
+    bounds = _base_types.SystemBounds(
+        timestamp=datetime.now(tz=timezone.utc),
+        inclusion_bounds=inclusion,
+        exclusion_bounds=None,
+    )
+    tester = StatefulTester(components, bounds)
+    tester.tgt_power(priority=5, power=-50.0, bounds=(None, None), expected=-50.0)
+
+    no_bounds = _base_types.SystemBounds(
+        timestamp=datetime.now(tz=timezone.utc),
+        inclusion_bounds=None,
+        exclusion_bounds=None,
+    )
+    assert (
+        tester.algorithm.calculate_target_power(components, None, no_bounds)
+        == Power.zero()
+    )
