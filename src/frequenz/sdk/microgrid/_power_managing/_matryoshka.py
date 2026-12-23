@@ -15,6 +15,18 @@ be the closest value to the preferred power that is within the bounds.
 When there is only a single proposal for a set of components, its preferred power would
 be the target power, as long as it falls within the system power bounds for the
 components.
+
+When there are proposals but no preferred power that can be used, the target power is
+the default power of the component category, within the bounds set by the proposals.
+If those bounds don't overlap the system bounds or the bounds set by higher priority
+actors, the target power is the closest power that is available.  If only powers inside
+the exclusion bounds are left, it is 0 W.
+
+A default power of 0 W stays 0 W, even when it is outside the bounds set by the
+proposals.  If the system bounds become unavailable while there are proposals, the
+target power is 0 W.
+
+If the lower bound of a proposal is above its upper bound, its bounds are ignored.
 """
 
 from __future__ import annotations
@@ -53,7 +65,7 @@ class Matryoshka(BaseAlgorithm):
         self,
         proposals: set[Proposal],
         system_bounds: SystemBounds,
-    ) -> Power | None:
+    ) -> Power:
         """Calculate the target power for the given components.
 
         Args:
@@ -84,7 +96,10 @@ class Matryoshka(BaseAlgorithm):
         ):
             exclusion_bounds = system_bounds.exclusion_bounds
 
-        target_power = None
+        # The target power when no preferred power can be used.
+        target_power = self._calc_default_power(
+            proposals, lower_bound, upper_bound, exclusion_bounds
+        )
         for next_proposal in sorted(proposals, reverse=True):
             if upper_bound < lower_bound:
                 break
@@ -106,6 +121,8 @@ class Matryoshka(BaseAlgorithm):
                         else:
                             target_power = power_low
 
+            if _bounds.are_inverted(next_proposal.bounds):
+                continue
             proposal_lower = next_proposal.bounds.lower or lower_bound
             proposal_upper = next_proposal.bounds.upper or upper_bound
             # If the bounds from the current proposal are fully within the exclusion
@@ -125,6 +142,45 @@ class Matryoshka(BaseAlgorithm):
             )
 
         return target_power
+
+    def _calc_default_power(
+        self,
+        proposals: set[Proposal],
+        lower_bound: Power,
+        upper_bound: Power,
+        exclusion_bounds: timeseries.Bounds[Power] | None,
+    ) -> Power:
+        """Calculate the default power, within the bounds set by the proposals.
+
+        When the bounds of a proposal don't overlap the bounds left by the system and
+        the higher priority proposals, only the power closest to the proposal's bounds
+        is left.  When all the powers left are inside the exclusion bounds, the result
+        is 0 W.
+
+        A default power of 0 W stays 0 W, even when it is outside the bounds that are
+        left.
+
+        Args:
+            proposals: The proposals for the given components.
+            lower_bound: The lower system bound.
+            upper_bound: The upper system bound.
+            exclusion_bounds: The system exclusion bounds, if there are any.
+
+        Returns:
+            The default power for the bounds that are left.
+        """
+        for proposal in sorted(proposals, reverse=True):
+            if _bounds.are_inverted(proposal.bounds):
+                continue
+            proposal_lower = proposal.bounds.lower or lower_bound
+            proposal_upper = proposal.bounds.upper or upper_bound
+            lower_bound = min(max(proposal_lower, lower_bound), upper_bound)
+            upper_bound = min(max(proposal_upper, lower_bound), upper_bound)
+
+        lower_bound, upper_bound = _bounds.adjust_exclusion_bounds(
+            lower_bound, upper_bound, exclusion_bounds
+        )
+        return self._default_power.for_bounds(lower_bound, upper_bound)
 
     def _validate_component_ids(
         self,
@@ -202,15 +258,7 @@ class Matryoshka(BaseAlgorithm):
             bounds = system_bounds.inclusion_bounds
             if bounds is None:
                 return None
-            match self._default_power:
-                case DefaultPower.MIN:
-                    return bounds.lower
-                case DefaultPower.MAX:
-                    return bounds.upper
-                case DefaultPower.ZERO:
-                    return Power.zero()
-                case other:
-                    typing.assert_never(other)
+            return self._default_power.for_bounds(bounds.lower, bounds.upper)
 
         return target_power
 
@@ -223,6 +271,20 @@ class Matryoshka(BaseAlgorithm):
 
         if proposal is not None:
             bucket = self._component_buckets.setdefault(component_ids, set())
+            # Actors send their proposals again and again, so log inverted bounds only
+            # when the previous proposal of the actor didn't have them.
+            if _bounds.are_inverted(proposal.bounds) and not any(
+                previous == proposal and _bounds.are_inverted(previous.bounds)
+                for previous in bucket
+            ):
+                _logger.warning(
+                    "PowerManagingActor: Ignoring the bounds %s to %s from %s for "
+                    "component IDs %s: the lower bound is above the upper bound.",
+                    proposal.bounds.lower,
+                    proposal.bounds.upper,
+                    proposal.source_id,
+                    component_ids,
+                )
             if proposal in bucket:
                 bucket.remove(proposal)
             if (
@@ -275,6 +337,8 @@ class Matryoshka(BaseAlgorithm):
         ):
             if next_proposal.priority <= priority:
                 break
+            if _bounds.are_inverted(next_proposal.bounds):
+                continue
             proposal_lower = next_proposal.bounds.lower or lower_bound
             proposal_upper = next_proposal.bounds.upper or upper_bound
             if (

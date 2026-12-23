@@ -17,7 +17,7 @@ from frequenz.client.microgrid.component import ComponentStateCode
 from frequenz.quantities import Power
 from pytest_mock import MockerFixture
 
-from frequenz.sdk import microgrid
+from frequenz.sdk import microgrid, timeseries
 from frequenz.sdk.microgrid import _power_distributing
 from frequenz.sdk.microgrid._data_pipeline import _DataPipeline
 from frequenz.sdk.timeseries.pv_pool import PVPoolReport
@@ -460,5 +460,60 @@ class TestPVPoolControl:
             ids[0]: -10000.0,
             ids[2]: -30000.0,
             ids[3]: -40000.0,
+        }
+        feeder.cancel()
+
+    async def test_bounds_only_cap_below_unreachable_inverter_power(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """Test a production cap that can't be met, because of an unreachable inverter.
+
+        A PV inverter that isn't working still produces more than the cap allows.  The
+        working PV inverters can't bring the pool below the cap, so they are set to 0 W.
+        """
+        set_power = typing.cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+        feeder = UnreachablePowerFeeder(mocker, -20000.0)
+        feeder.start()
+
+        await self._init_pv_inverters(mocks)
+        pv_pool = microgrid.new_pv_pool(priority=5)
+        bounds_rx = pv_pool.power_status.new_receiver()
+        await self._recv_reports_until(
+            bounds_rx,
+            lambda x: x.bounds is not None and x.bounds.lower.as_watts() == -100000.0,
+        )
+
+        await pv_pool.propose_power(
+            None, bounds=timeseries.Bounds(Power.from_watts(-10000.0), None)
+        )
+        async with asyncio.timeout(5.0):
+            await self._recv_reports_until(
+                bounds_rx,
+                lambda x: x.target_power is not None
+                and x.target_power.as_watts() == -10000.0,
+            )
+        await asyncio.sleep(1.0)
+        set_power.reset_mock()
+
+        # The second PV inverter fails, but keeps running at its limit.  The bounds
+        # change is enough to update the target power.
+        ids = mocks.microgrid.pv_inverter_ids
+        await self._fail_pv_inverters([ids[1]], mocks)
+        async with asyncio.timeout(5.0):
+            report = await self._recv_reports_until(
+                bounds_rx,
+                lambda x: x.target_power is not None
+                and x.target_power.as_watts() == -20000.0,
+            )
+        self._assert_report(report, power=-20000.0, lower=-100000.0, upper=-20000.0)
+        await asyncio.sleep(1.0)
+
+        assert {call.args[0]: call.args[1] for call in set_power.call_args_list} == {
+            ids[0]: 0.0,
+            ids[2]: 0.0,
+            ids[3]: 0.0,
         }
         feeder.cancel()

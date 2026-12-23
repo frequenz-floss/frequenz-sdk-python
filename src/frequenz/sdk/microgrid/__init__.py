@@ -383,6 +383,12 @@ default powers immediately.  These are:
 | PV                 | Max production (Min power according to PSC)          |
 | EV Chargers        | Max consumption (Max power according to PSC)         |
 | Steam Boilers      | Zero                                                 |
+
+When there are proposals but none of them sets a power, the components get their
+default power, within the bounds set by the proposals.  If the available powers are all
+outside those bounds, the components get the closest available power.  If only powers
+inside the exclusion bounds are left, they get zero.  The bounds set by the proposals
+don't change a default power of zero.
 """  # noqa: D205, D400, E501
 
 from datetime import timedelta
