@@ -5891,76 +5891,76 @@ buffer.</p>
 <p>If resampling is not required, the resampler config parameter can be
 set to None in which case the MovingWindow will not perform any resampling.</p>
 <p>Example: Calculate the mean of a time interval</p>
-<div class="language-text highlight"><pre><span></span><code>```python
-from datetime import datetime, timedelta, timezone
-
-async def send_mock_data(sender: Sender[Sample]) -&gt; None:
-    while True:
-        await sender.send(Sample(datetime.now(tz=timezone.utc), 10.0))
-        await asyncio.sleep(1.0)
-
-async def run() -&gt; None:
-    resampled_data_channel = Broadcast[Sample](name="sample-data")
-    resampled_data_receiver = resampled_data_channel.new_receiver()
-    resampled_data_sender = resampled_data_channel.new_sender()
-
-    send_task = asyncio.create_task(send_mock_data(resampled_data_sender))
-
-    async with MovingWindow(
-        size=timedelta(seconds=5),
-        resampled_data_recv=resampled_data_receiver,
-        input_sampling_period=timedelta(seconds=1),
-    ) as window:
-        time_start = datetime.now(tz=timezone.utc)
-        time_end = time_start + timedelta(seconds=5)
-
-        # ... wait for 5 seconds until the buffer is filled
-        await asyncio.sleep(5)
-
-        # return an numpy array from the window
-        array = window[time_start:time_end]
-        # and use it to for example calculate the mean
-        mean = array.mean()
-
-asyncio.run(run())
-```
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>```python
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>from datetime import datetime, timedelta, timezone
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>async def send_mock_data(sender: Sender[Sample]) -&gt; None:
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    while True:
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        await sender.send(Sample(datetime.now(tz=timezone.utc), 10.0))
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>        await asyncio.sleep(1.0)
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>async def run() -&gt; None:
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>    resampled_data_channel = Broadcast[Sample](name="sample-data")
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>    resampled_data_receiver = resampled_data_channel.new_receiver()
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>    resampled_data_sender = resampled_data_channel.new_sender()
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>    send_task = asyncio.create_task(send_mock_data(resampled_data_sender))
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>    async with MovingWindow(
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>        size=timedelta(seconds=5),
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>        resampled_data_recv=resampled_data_receiver,
+</span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>        input_sampling_period=timedelta(seconds=1),
+</span><span id="__span-2-20"><a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>    ) as window:
+</span><span id="__span-2-21"><a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>        time_start = datetime.now(tz=timezone.utc)
+</span><span id="__span-2-22"><a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>        time_end = time_start + timedelta(seconds=5)
+</span><span id="__span-2-23"><a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>
+</span><span id="__span-2-24"><a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>        # ... wait for 5 seconds until the buffer is filled
+</span><span id="__span-2-25"><a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>        await asyncio.sleep(5)
+</span><span id="__span-2-26"><a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>
+</span><span id="__span-2-27"><a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>        # return an numpy array from the window
+</span><span id="__span-2-28"><a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>        array = window[time_start:time_end]
+</span><span id="__span-2-29"><a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>        # and use it to for example calculate the mean
+</span><span id="__span-2-30"><a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>        mean = array.mean()
+</span><span id="__span-2-31"><a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>
+</span><span id="__span-2-32"><a id="__codelineno-2-32" name="__codelineno-2-32" href="#__codelineno-2-32"></a>asyncio.run(run())
+</span><span id="__span-2-33"><a id="__codelineno-2-33" name="__codelineno-2-33" href="#__codelineno-2-33"></a>```
+</span></code></pre></div>
 <p>Example: Create a polars data frame from a <code>MovingWindow</code></p>
-<div class="language-text highlight"><pre><span></span><code>```python
-from datetime import datetime, timedelta, timezone
-
-async def send_mock_data(sender: Sender[Sample]) -&gt; None:
-    while True:
-        await sender.send(Sample(datetime.now(tz=timezone.utc), 10.0))
-        await asyncio.sleep(1.0)
-
-async def run() -&gt; None:
-    resampled_data_channel = Broadcast[Sample](name="sample-data")
-    resampled_data_receiver = resampled_data_channel.new_receiver()
-    resampled_data_sender = resampled_data_channel.new_sender()
-
-    send_task = asyncio.create_task(send_mock_data(resampled_data_sender))
-
-    # create a window that stores two days of data
-    # starting at 1.1.23 with samplerate=1
-    async with MovingWindow(
-        size=timedelta(days=2),
-        resampled_data_recv=resampled_data_receiver,
-        input_sampling_period=timedelta(seconds=1),
-    ) as window:
-        # wait for one full day until the buffer is filled
-        await asyncio.sleep(60*60*24)
-
-        time_start = datetime(2023, 1, 1, tzinfo=timezone.utc)
-        time_end = datetime(2023, 1, 2, tzinfo=timezone.utc)
-
-        # You can now create a polars series with one full day of data by
-        # passing the window slice, like:
-        # series = pl.Series("Jan_1", window[time_start:time_end])
-
-asyncio.run(run())
-```
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>```python
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>from datetime import datetime, timedelta, timezone
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>async def send_mock_data(sender: Sender[Sample]) -&gt; None:
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    while True:
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>        await sender.send(Sample(datetime.now(tz=timezone.utc), 10.0))
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>        await asyncio.sleep(1.0)
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>async def run() -&gt; None:
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>    resampled_data_channel = Broadcast[Sample](name="sample-data")
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>    resampled_data_receiver = resampled_data_channel.new_receiver()
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>    resampled_data_sender = resampled_data_channel.new_sender()
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>    send_task = asyncio.create_task(send_mock_data(resampled_data_sender))
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>    # create a window that stores two days of data
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>    # starting at 1.1.23 with samplerate=1
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>    async with MovingWindow(
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>        size=timedelta(days=2),
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>        resampled_data_recv=resampled_data_receiver,
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a>        input_sampling_period=timedelta(seconds=1),
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a>    ) as window:
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a>        # wait for one full day until the buffer is filled
+</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a>        await asyncio.sleep(60*60*24)
+</span><span id="__span-3-25"><a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a>
+</span><span id="__span-3-26"><a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a>        time_start = datetime(2023, 1, 1, tzinfo=timezone.utc)
+</span><span id="__span-3-27"><a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a>        time_end = datetime(2023, 1, 2, tzinfo=timezone.utc)
+</span><span id="__span-3-28"><a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a>
+</span><span id="__span-3-29"><a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a>        # You can now create a polars series with one full day of data by
+</span><span id="__span-3-30"><a id="__codelineno-3-30" name="__codelineno-3-30" href="#__codelineno-3-30"></a>        # passing the window slice, like:
+</span><span id="__span-3-31"><a id="__codelineno-3-31" name="__codelineno-3-31" href="#__codelineno-3-31"></a>        # series = pl.Series("Jan_1", window[time_start:time_end])
+</span><span id="__span-3-32"><a id="__codelineno-3-32" name="__codelineno-3-32" href="#__codelineno-3-32"></a>
+</span><span id="__span-3-33"><a id="__codelineno-3-33" name="__codelineno-3-33" href="#__codelineno-3-33"></a>asyncio.run(run())
+</span><span id="__span-3-34"><a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a>```
+</span></code></pre></div>
 
 
 
