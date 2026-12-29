@@ -378,15 +378,12 @@ class _ResamplingHelper:
         Returns:
             Whether the source sample period was changed (was really updated).
         """
-        config = self._config
         props = self._source_properties
 
         # We only update it if we didn't before and we have enough data
         if (
             props.sampling_period is not None
             or props.sampling_start is None
-            or props.received_samples
-            < config.resampling_period.total_seconds() * config.max_data_age_in_periods
             or props.received_samples < self._estimation_samples
             # There might be a race between the first sample being received and
             # this function being called

@@ -2558,6 +2558,33 @@ async def test_config3_timeseries_added_in_the_middle_of_a_window(
     sink_mock.assert_called_once_with(Sample(timestamp + period, Quantity(8.0)))
 
 
+@pytest.mark.parametrize("config_class", _CONFIG_CLASSES)
+def test_input_period_estimation_waits_only_for_estimation_samples(
+    config_class: _ConfigClass,
+) -> None:
+    """Test input period estimation does not wait for resampling_period seconds of samples."""
+    resampling_period = timedelta(minutes=15)
+    config = _make_config(
+        config_class,
+        resampling_period=resampling_period,
+        max_data_age_in_periods=1.0,
+        initial_buffer_len=10,
+    )
+    helper = _ResamplingHelper("test", config, added_at=_s(0))
+
+    # Send 9 samples (one every 10 seconds) — below initial_buffer_len (10).
+    for i in range(9):
+        helper.add_sample((_s(i * 10), float(i)))
+    _resample(helper, _s(90))
+    assert helper.source_properties.sampling_period is None
+
+    # 10th sample reaches initial_buffer_len; estimation should not wait for
+    # 900 samples (resampling_period.total_seconds() * max_data_age_in_periods).
+    helper.add_sample((_s(90), 9.0))
+    _resample(helper, _s(100))
+    assert helper.source_properties.sampling_period == timedelta(seconds=10)
+
+
 def _get_buffered_samples(resampler: Resampler, source_receiver: Source) -> int:
     # pylint: disable-next=protected-access
     return len(resampler._resamplers[source_receiver]._helper._buffer)
