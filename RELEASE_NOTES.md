@@ -15,3 +15,5 @@
 ## Bug Fixes
 
 <!-- Here goes notable bug fixes that are worth a special mention or explanation -->
+
+- Fixed `_ResamplingHelper._update_source_sample_period()` waiting for `resampling_period.total_seconds() * max_data_age_in_periods` samples (comparing sample count with seconds); input sampling period estimation now waits only for `input_period_estimation_samples` (or `initial_buffer_len` in legacy configs).

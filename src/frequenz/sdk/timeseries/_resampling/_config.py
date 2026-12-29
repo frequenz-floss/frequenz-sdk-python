@@ -225,12 +225,6 @@ class ResamplerConfig:
     when upsampling (see `max_data_age_in_periods`). Until it is known, samples
     are not removed from the resampling buffer, except when it is full.
 
-    The number of received samples must also be at least the number of seconds
-    in `max_data_age_in_periods` resampling periods. For example, with a
-    resampling period of 60 seconds and a `max_data_age_in_periods` of 3, the
-    input sampling period is estimated after receiving at least 180 samples (see
-    [frequenz-sdk-python#1497](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1497)).
-
     It must be at least 1 and at most `max_buffer_len`.
     """
 
@@ -464,12 +458,6 @@ with ignoring_deprecations():
         receiving enough samples, and decides how old the relevant samples can be
         when upsampling (see `max_data_age_in_periods`). Until it is known, samples
         are not removed from the resampling buffer, except when it is full.
-
-        The number of received samples must also be at least the number of seconds
-        in `max_data_age_in_periods` resampling periods. For example, with a
-        resampling period of 60 seconds and a `max_data_age_in_periods` of 3, the
-        input sampling period is estimated after receiving at least 180 samples (see
-        [frequenz-sdk-python#1497](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1497)).
 
         It must be at least 1 and at most `max_buffer_len`.
         """
@@ -889,12 +877,6 @@ class ResamplerConfig3:
     receiving enough samples, and decides how old the relevant samples can be
     when upsampling (see `max_data_age_in_periods`). Until it is known, samples
     are not removed from the resampling buffer, except when it is full.
-
-    The number of received samples must also be at least the number of seconds
-    in `max_data_age_in_periods` resampling periods. For example, with a
-    resampling period of 60 seconds and a `max_data_age_in_periods` of 3, the
-    input sampling period is estimated after receiving at least 180 samples (see
-    [frequenz-sdk-python#1497](https://github.com/frequenz-floss/frequenz-sdk-python/issues/1497)).
 
     It must be at least 1 and at most `max_buffer_len`.
     """
