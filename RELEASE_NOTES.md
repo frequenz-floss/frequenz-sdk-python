@@ -14,4 +14,4 @@
 
 ## Bug Fixes
 
-<!-- Here goes notable bug fixes that are worth a special mention or explanation -->
+- Configuration updates are no longer lost when the file watcher misses them, for example when a file is written twice in the same second while polling (the default). The config actor now also compares the contents of the configuration files to the last ones read every 10 seconds, and sends an update if they changed.
