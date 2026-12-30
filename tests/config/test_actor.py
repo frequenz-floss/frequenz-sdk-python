@@ -3,11 +3,13 @@
 
 """Test for ConfigManager."""
 
+import asyncio
 import os
 import pathlib
 from collections import defaultdict
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -348,6 +350,69 @@ class TestActorConfigManager:
             # Config should be updated only once on MODIFY event
             # DELETE events are ignored
             send_config_spy.assert_called_once()
+
+    @pytest.fixture()
+    def short_full_read_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make the actor look for missed updates more often."""
+        monkeypatch.setattr(
+            "frequenz.sdk.config._managing_actor._FULL_READ_INTERVAL",
+            timedelta(seconds=0.1),
+        )
+
+    @pytest.mark.usefixtures("short_full_read_interval")
+    async def test_update_missed_by_polling(self, config_file: pathlib.Path) -> None:
+        """Test updates that polling can't see are still sent, and only once."""
+        config_channel: Broadcast[Mapping[str, Any]] = Broadcast(
+            name="Config Channel", resend_latest=True
+        )
+        config_receiver = config_channel.new_receiver()
+
+        async with ConfigManagingActor([config_file], config_channel.new_sender()):
+            config = await config_receiver.receive()
+            assert config.get("var2") is None
+
+            # Polling only compares the modification time in seconds, so keeping it is
+            # the same as writing the file twice in the same second.
+            stat = config_file.stat()
+            config_file.write_text(create_content(number=5))
+            os.utime(config_file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+            async with asyncio.timeout(5):
+                config = await config_receiver.receive()
+            assert config.get("var2") == "5"
+
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.5):
+                    await config_receiver.receive()
+
+    @pytest.mark.usefixtures("short_full_read_interval")
+    async def test_deleted_file_is_not_a_missed_update(
+        self, config_file: pathlib.Path
+    ) -> None:
+        """Test deleting a file doesn't send an update, but creating it again does."""
+        config_channel: Broadcast[Mapping[str, Any]] = Broadcast(
+            name="Config Channel", resend_latest=True
+        )
+        config_receiver = config_channel.new_receiver()
+
+        config_file2 = config_file.parent / "config2.toml"
+        config_file2.write_text(create_content(number=5))
+
+        async with ConfigManagingActor(
+            [config_file, config_file2], config_channel.new_sender()
+        ):
+            config = await config_receiver.receive()
+            assert config.get("var2") == "5"
+
+            config_file2.unlink()
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.5):
+                    await config_receiver.receive()
+
+            config_file2.write_text(create_content(number=42))
+            async with asyncio.timeout(5):
+                config = await config_receiver.receive()
+            assert config.get("var2") == "42"
 
 
 @dataclass(frozen=True, kw_only=True)
