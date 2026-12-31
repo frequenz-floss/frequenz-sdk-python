@@ -228,7 +228,6 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             *(EVChargerData.subscribe(api, evc_id) for evc_id in self._ev_charger_ids)
         )
         target_power_rx = self._target_power_channel.new_receiver()
-        latest_target_powers: dict[ComponentId, Power] = {}
         async for selected in select(ev_charger_data_rx, target_power_rx):
             target_power_changes = {}
             now = datetime.now(tz=timezone.utc)
@@ -286,7 +285,6 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             for component_id, power in target_power_changes.items():
                 self._evc_states.get(component_id).update_last_allocation(power, now)
 
-            latest_target_powers.update(target_power_changes)
             result = await _set_component_power(
                 request=self._latest_request,
                 target_power=self._target_power,
