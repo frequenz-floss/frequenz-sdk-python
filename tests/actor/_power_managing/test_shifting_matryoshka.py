@@ -735,3 +735,16 @@ async def test_matryoshka_bounds_only_zero_default() -> None:
     tester.tgt_power(priority=5, power=None, bounds=(20.0, 50.0), expected=0.0)
     tester.tgt_power(priority=1, power=10.0, bounds=(None, None), expected=20.0)
     tester.tgt_power(priority=1, power=None, bounds=(None, None), expected=0.0)
+
+
+async def test_shifting_matryoshka_ignored_proposal_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without system bounds, an ignored proposal is logged, a withdrawal isn't."""
+    tester = StatefulTester(frozenset({ComponentId(2)}), _base_types.no_system_bounds())
+
+    tester.tgt_power(priority=5, power=None, bounds=(None, None), expected=None)
+    assert "No system bounds available" not in caplog.text
+
+    tester.tgt_power(priority=5, power=0.0, bounds=(None, None), expected=None)
+    assert "No system bounds available" in caplog.text

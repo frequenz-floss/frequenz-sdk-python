@@ -17,3 +17,5 @@
 <!-- Here goes notable bug fixes that are worth a special mention or explanation -->
 
 - When a PV inverter or steam boiler is usable again, the bounds of its pool include it at once. Before, they could leave it out until its next data message.
+
+- `propose_power(None)` doesn't log a warning about an ignored proposal any more while a pool has no bounds.

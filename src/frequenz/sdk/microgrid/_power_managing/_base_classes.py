@@ -155,6 +155,18 @@ class Proposal:
     This is used by the power manager to determine the age of the proposal.
     """
 
+    @property
+    def is_withdrawal(self) -> bool:
+        """Whether this only withdraws the actor's previous proposal.
+
+        That is the case when it sets neither a preferred power nor bounds.
+        """
+        return (
+            self.preferred_power is None
+            and self.bounds.lower is None
+            and self.bounds.upper is None
+        )
+
     def __lt__(self, other: Proposal) -> bool:
         """Compare two proposals by their priority.
 
