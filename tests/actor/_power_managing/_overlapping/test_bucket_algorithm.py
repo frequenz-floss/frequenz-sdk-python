@@ -309,6 +309,52 @@ async def test_allocated_power_is_the_total_of_the_priority(
     assert tester.allocated(ids(A), 1) == 30.0
 
 
+async def test_measured_power_is_used_only_without_usable_components(
+    algorithm: BucketAlgorithm,
+) -> None:
+    """The measured power of a bucket counts only while it has no inclusion bounds."""
+    tester = Harness(
+        algorithm, {A: (-50.0, 50.0), B: (-50.0, 50.0)}, [ids(A, B), ids(B)]
+    )
+    tester.propose(ids(A, B), priority=1, power=40.0)
+    measured = {ids(B): Power.from_watts(30.0), ids(C): Power.from_watts(30.0)}
+    algorithm.update_measured_powers(measured)
+    assert not tester.calculate().keys() - {ids(A), ids(B)}
+    assert (tester.target(A), tester.target(B)) == (20.0, 20.0)
+
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    algorithm.update_measured_powers(measured)
+    tester.calculate()
+    assert (tester.target(A), tester.target(B)) == (10.0, 0.0)
+    # A value that is not a number counts as not known.
+    algorithm.update_measured_powers({ids(B): Power.from_watts(math.nan)})
+    tester.calculate()
+    assert (tester.target(A), tester.target(B)) == (40.0, 0.0)
+
+    algorithm.update_measured_powers(measured)
+    algorithm.update_bounds(ids(B), system_bounds(-50.0, 50.0))
+    tester.calculate()
+    assert (tester.target(A), tester.target(B)) == (20.0, 20.0)
+
+
+async def test_pool_without_usable_components_reports_0_w(
+    algorithm: BucketAlgorithm,
+) -> None:
+    """The power measured on a pool that can't be controlled is not in its report."""
+    tester = Harness(
+        algorithm, {A: (-50.0, 50.0), B: (-50.0, 50.0)}, [ids(A, B), ids(B)]
+    )
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    algorithm.update_measured_powers({ids(B): Power.from_watts(30.0)})
+    tester.propose(ids(B), priority=1, power=10.0)
+    assert tester.target(B) == 0.0
+    report = algorithm.get_status(ids(B), 1)
+    assert (report.target_power, report.allocated_power) == (Power.zero(), Power.zero())
+    # It is 0 W once the proposal is withdrawn, too.
+    assert tester.propose(ids(B), priority=1, power=None) == {ids(B): Power.zero()}
+    assert not tester.calculate()
+
+
 async def test_first_calculation_without_an_answer(
     algorithm: BucketAlgorithm, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -388,3 +434,99 @@ async def test_exclusion_bounds_that_are_not_a_number_are_logged(
     assert "[ComponentId(1)] have invalid values" in caplog.text
     tester.propose(ids(A), priority=1, power=3.0)
     assert tester.target(A) == 3.0
+
+
+async def test_reports_without_usable_components(algorithm: BucketAlgorithm) -> None:
+    """A pool without usable components has 0 W for its proposals, and no room."""
+    tester = Harness(algorithm, {A: (-50.0, 50.0), B: (-50.0, 50.0)}, [ids(A), ids(B)])
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    algorithm.update_measured_powers({ids(B): Power.from_watts(30.0)})
+    tester.propose(ids(A), priority=1, power=10.0)
+    # Nothing was proposed for the pool yet.
+    assert algorithm.get_status(ids(B), 1).target_power is None
+    # Bounds alone set no power.
+    tester.propose(ids(B), priority=2, power=None, bounds=(0.0, 10.0))
+    assert algorithm.get_status(ids(B), 2).allocated_power is None
+    # Each proposal with a power gets 0 W.
+    tester.propose(ids(B), priority=1, power=10.0)
+    tester.propose(ids(B), priority=3, power=10.0)
+    assert (tester.allocated(ids(B), 1), tester.allocated(ids(B), 3)) == (0.0, 0.0)
+
+
+async def test_same_measured_power_keeps_results(algorithm: BucketAlgorithm) -> None:
+    """A measured power that changes by less than 1 mW causes no new calculation."""
+    tester = Harness(
+        algorithm, {A: (-50.0, 50.0), B: (-50.0, 50.0)}, [ids(A, B), ids(B)]
+    )
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    algorithm.update_measured_powers({ids(B): Power.from_watts(30.0)})
+    tester.propose(ids(A, B), priority=1, power=40.0)
+    (linked_pools,) = algorithm._linked_pools()  # pylint: disable=protected-access
+    algorithm.update_measured_powers({ids(B): Power.from_watts(30.0001)})
+    # pylint: disable-next=protected-access
+    assert algorithm._linked_pools()[0] is linked_pools
+
+
+async def test_log_without_an_answer_has_the_measured_power(
+    algorithm: BucketAlgorithm,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When the solver has no answer, the log has all that is needed to repeat it."""
+    tester = Harness(
+        algorithm, {A: (-50.0, 50.0), B: (-50.0, 50.0)}, [ids(A, B), ids(B)]
+    )
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    # The power of a usable bucket doesn't count.
+    algorithm.update_measured_powers(
+        {ids(A): Power.from_watts(34.0), ids(B): Power.from_watts(12.0)}
+    )
+    monkeypatch.setattr(
+        algorithm,
+        "_allocate_linked_pools",
+        mock.Mock(side_effect=SolverError("no answer")),
+    )
+    tester.propose(ids(A, B), priority=1, power=40.0)
+    assert "Power(value=12.0" in caplog.text
+    assert "Power(value=34.0" not in caplog.text
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_measured_power_is_never_set(
+    algorithm: BucketAlgorithm, monkeypatch: pytest.MonkeyPatch, split: bool
+) -> None:
+    """A bucket that is usable again starts at 0 W when the solver has no answer."""
+    tester = Harness(
+        algorithm,
+        dict.fromkeys((A, B, C), (-100.0, 100.0)),
+        [ids(A, B, C), ids(B, C)],
+    )
+    algorithm.update_bounds(ids(B, C), no_system_bounds())
+    algorithm.update_measured_powers({ids(B, C): Power.from_watts(500.0)})
+    tester.propose(ids(A, B, C), priority=1, power=40.0)
+    assert tester.target(B, C) == 0.0
+    monkeypatch.setattr(
+        algorithm,
+        "_allocate_linked_pools",
+        mock.Mock(side_effect=SolverError("no answer")),
+    )
+    if split:
+        algorithm.add_pool(ids(C))
+    for bucket in [ids(B), ids(C)] if split else [ids(B, C)]:
+        algorithm.update_bounds(bucket, system_bounds(-100.0, 100.0))
+    targets = algorithm.calculate_targets()
+    for bucket in [ids(B), ids(C)] if split else [ids(B, C)]:
+        assert targets[bucket] == Power.zero()
+
+
+async def test_unusable_bucket_has_no_exclusion_bounds(
+    algorithm: BucketAlgorithm,
+) -> None:
+    """A measured power counts in full, also inside exclusion bounds."""
+    tester = Harness(
+        algorithm, {A: (-100.0, 100.0), B: (-100.0, 100.0)}, [ids(A, B), ids(B)]
+    )
+    algorithm.update_bounds(ids(B), system_bounds(0.0, math.inf, (-50.0, 50.0)))
+    algorithm.update_measured_powers({ids(B): Power.from_watts(30.0)})
+    tester.propose(ids(A, B), priority=1, power=50.0)
+    assert tester.target(A) == pytest.approx(20.0)

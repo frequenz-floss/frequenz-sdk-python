@@ -8,6 +8,7 @@
 import asyncio
 import logging
 from collections import abc
+from datetime import datetime, timezone
 from unittest import mock
 
 import async_solipsism
@@ -15,6 +16,7 @@ import pytest
 from frequenz.channels import Broadcast, Receiver, Sender
 from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.client.microgrid.component import Battery
+from frequenz.microgrid_component_graph import FormulaGenerationError
 from frequenz.quantities import Power
 
 from frequenz.sdk import timeseries
@@ -38,9 +40,10 @@ from frequenz.sdk.microgrid._power_managing._overlapping._power_managing_actor i
     OverlappingPowerManagingActor,
 )
 from frequenz.sdk.microgrid._power_managing._overlapping._program import SolverError
+from frequenz.sdk.timeseries import Sample
 from frequenz.sdk.timeseries._base_types import SystemBounds
 
-from ....utils.power_managing import proposal, system_bounds
+from ....utils.power_managing import no_system_bounds, proposal, system_bounds
 from ....utils.receive_timeout import Timeout, receive_timeout
 
 _Ids = frozenset[ComponentId]
@@ -74,6 +77,7 @@ class _ActorHarness:
         self.results: Sender[Result] = results.new_sender()
         self.registry = ChannelRegistry(name="registry")
         self.bounds: dict[_Ids, Broadcast[SystemBounds]] = {}
+        self.powers: dict[_Ids, Broadcast[Sample[Power]]] = {}
         self.release = mock.AsyncMock()
         """Called with each pool that the power manager releases."""
 
@@ -81,6 +85,7 @@ class _ActorHarness:
             del priority
             return mock.Mock(
                 system_power_bounds=self.bounds_channel_of(component_ids),
+                power=self.power_channel_of(component_ids),
                 ids=component_ids,
             )
 
@@ -102,6 +107,23 @@ class _ActorHarness:
         return self.bounds.setdefault(
             bucket, Broadcast(name=f"bounds-{sorted(bucket)}", resend_latest=True)
         )
+
+    def power_channel_of(self, bucket: _Ids) -> Broadcast[Sample[Power]]:
+        """Return the channel for the measured power of a bucket."""
+        return self.powers.setdefault(
+            bucket, Broadcast(name=f"power-{sorted(bucket)}", resend_latest=True)
+        )
+
+    async def measure(self, *ids: int, power: float | None) -> None:
+        """Send a measured power for a bucket."""
+        value = None if power is None else Power.from_watts(power)
+        await self.power_channel_of(_ids(*ids)).new_sender().send(
+            Sample(datetime.now(tz=timezone.utc), value)
+        )
+
+    async def lose_bounds(self, *ids: int) -> None:
+        """Send bounds that say that no component of a bucket is usable."""
+        await self.bounds_channel_of(_ids(*ids)).new_sender().send(no_system_bounds())
 
     async def set_bounds(self, *ids: int, upper: float = 100.0) -> None:
         """Send bounds from 0 W for a bucket."""
@@ -221,6 +243,57 @@ async def test_restarted_tracker_keeps_bounds(
     assert await batteries.sent() == []
 
 
+async def test_measured_power_of_unusable_components_counts(
+    batteries: _ActorHarness,
+) -> None:
+    """The other buckets make up for components that fail but keep running."""
+    for component in (1, 2):
+        await batteries.set_bounds(component)
+    reports = await batteries.subscribe(_ids(2), 9)
+    await batteries.proposals.send(proposal(_ids(1, 2), 1, 60.0))
+    assert set(await batteries.sent()) == {(_ids(1), 30.0), (_ids(2), 30.0)}
+    # The power isn't used while the component is usable.
+    await batteries.measure(2, power=30.0)
+    assert await batteries.sent() == []
+
+    await batteries.lose_bounds(2)
+    # The 30 W of component 2 count, so component 1 keeps its 30 W.
+    assert await batteries.sent() == [(_ids(2), 0.0)]
+    assert (await _last(reports)).target_power == Power.zero()
+    # The first value of a silent component can be 0 W.
+    await batteries.measure(2, power=0.0)
+    assert await batteries.sent() == [(_ids(1), 60.0)]
+    await batteries.measure(2, power=20.0)
+    assert await batteries.sent() == [(_ids(1), 40.0)]
+    # Without a value, the last one still counts.
+    await batteries.measure(2, power=None)
+    assert await batteries.sent() == []
+    await batteries.proposals.send(proposal(_ids(1, 2), 1, 60.0))
+    assert set(await batteries.sent()) == {(_ids(1), 40.0), (_ids(2), 0.0)}
+
+    await batteries.set_bounds(2)
+    assert set(await batteries.sent()) == {(_ids(1), 30.0), (_ids(2), 30.0)}
+
+
+async def test_power_that_cant_be_measured_counts_as_0_w(
+    batteries: _ActorHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without a formula for the power, the error is logged once."""
+    batteries.powers[_ids(2)] = mock.Mock(
+        new_receiver=mock.Mock(side_effect=FormulaGenerationError)
+    )
+    for component in (1, 2):
+        await batteries.set_bounds(component)
+    await batteries.proposals.send(proposal(_ids(1, 2), 1, 60.0))
+    await batteries.proposals.send(proposal(_ids(2), 2, 0.0))
+    await batteries.sent()
+    await batteries.lose_bounds(2)
+    assert (await batteries.sent())[-1] == (_ids(2), 0.0)
+    await batteries.proposals.send(proposal(_ids(1, 2), 1, 60.0))
+    assert set(await batteries.sent()) == {(_ids(1), 60.0), (_ids(2), 0.0)}
+    assert caplog.text.count("Can't measure the power of component IDs") == 1
+
+
 async def test_bounds_of_several_buckets_are_used_together(
     batteries: _ActorHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,7 +374,10 @@ async def test_stop_while_a_bucket_is_split(monkeypatch: pytest.MonkeyPatch) -> 
         await harness.proposals.send(proposal(_ids(2), 2, 0.0))
         for _ in range(steps):
             await asyncio.sleep(0.0)
+        await harness.lose_bounds(1)
+        await asyncio.sleep(0.0)
         tasks = [tracker.task for tracker in harness.actor._bounds_trackers.values()]
+        tasks += harness.actor._power_trackers.values()
         async with asyncio.timeout(5.0):
             await harness.actor.stop()
         await asyncio.sleep(0.0)
@@ -596,3 +672,22 @@ async def test_failed_release_of_split_bucket_is_logged(
         "OverlappingPowerManagingActor: Failed to stop tracking the bounds of "
         "component IDs [ComponentId(1), ComponentId(2)]"
     ]
+
+
+async def test_split_makes_up_for_unusable_components_at_once(
+    batteries: _ActorHarness,
+) -> None:
+    """The power of a bucket's unusable part is known when a new pool splits it."""
+    await batteries.set_bounds(1, 2)
+    await batteries.proposals.send(proposal(_ids(1, 2), 1, 60.0))
+    assert await batteries.sent() == [(_ids(1, 2), 60.0)]
+    await batteries.subscribe(_ids(2), 2)
+    await batteries.measure(1, 2, power=50.0)
+    await batteries.measure(2, power=20.0)
+    await batteries.lose_bounds(2)
+    assert await batteries.sent() == []
+    await batteries.set_bounds(1)
+    assert set(await batteries.sent()) == {(_ids(1), 40.0), (_ids(2), 0.0)}
+    # The split bucket is not measured any more.
+    assert batteries.actor._power_trackers.keys() == {_ids(1), _ids(2)}
+    assert batteries.actor._measured_powers.keys() == {_ids(2)}

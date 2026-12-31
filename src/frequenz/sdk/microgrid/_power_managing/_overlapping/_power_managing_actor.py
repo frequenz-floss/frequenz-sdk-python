@@ -34,7 +34,7 @@ from typing_extensions import override
 from ...._internal._asyncio import run_forever
 from ...._internal._channels import ChannelRegistry
 from ....actor import Actor
-from ....timeseries._base_types import SystemBounds
+from ....timeseries._base_types import Sample, SystemBounds
 from ... import _data_pipeline, _power_distributing
 from .._base_classes import (
     DefaultPower,
@@ -117,8 +117,12 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
         self._sent_reports: dict[tuple[frozenset[ComponentId], int], _Report] = {}
         # The pools and priorities whose last report couldn't be calculated.
         self._missing_reports: set[tuple[frozenset[ComponentId], int]] = set()
+        # The power measured on each bucket, and the tasks that measure it.
+        self._measured_powers: dict[Bucket, Power] = {}
+        self._power_trackers: dict[Bucket, asyncio.Task[None]] = {}
         # The buckets whose bounds changed since the main loop last sent their target
-        # powers and reports, and the event that wakes it for them.
+        # powers and reports.  The event wakes it for them, and for the power measured on
+        # buckets without usable components.
         self._buckets_with_new_bounds: set[Bucket] = set()
         self._bounds_event = Event(name="bounds_changed")
 
@@ -132,7 +136,7 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
 
     @override
     def cancel(self, msg: str | None = None) -> None:
-        """Cancel the actor and its bounds trackers.
+        """Cancel the actor and the tasks that track bounds and powers.
 
         Args:
             msg: The message to be passed to the tasks being cancelled.
@@ -141,6 +145,8 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
         for tracker in self._bounds_trackers.values():
             tracker.task.cancel(msg)
         self._bounds_trackers.clear()
+        for bucket in list(self._power_trackers):
+            self._stop_tracking_power(bucket)
 
     async def _send_reports(self, buckets: abc.Set[Bucket]) -> None:
         """Send the reports that may have changed.
@@ -226,6 +232,64 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
             self._buckets_with_new_bounds.add(bucket)
             self._bounds_event.set()
 
+    def _add_power_tracker(self, bucket: Bucket, pool: ComponentPool[Any, Any]) -> None:
+        """Start to measure the power of a bucket.
+
+        It is used only while no component of the bucket is usable, but it has to be
+        known when that starts.
+
+        Args:
+            bucket: The bucket.
+            pool: The pool for the bucket's components.
+        """
+        try:
+            receiver = pool.power.new_receiver()
+        except Exception:  # pylint: disable=broad-except
+            _logger.exception(
+                "OverlappingPowerManagingActor: Can't measure the power of component "
+                "IDs %s, so it counts as 0 W while they are not usable.",
+                sorted(bucket),
+            )
+            return
+        self._power_trackers[bucket] = asyncio.create_task(
+            self._track_power(bucket, receiver)
+        )
+
+    async def _track_power(
+        self, bucket: Bucket, receiver: Receiver[Sample[Power]]
+    ) -> None:
+        """Track the power that is measured on a bucket.
+
+        While no component of the bucket is usable, each value wakes the main loop,
+        because the other buckets make up for it.
+
+        Args:
+            bucket: The bucket.
+            receiver: The receiver for the bucket's power.
+        """
+        try:
+            async for sample in receiver:
+                # Without a value, the components probably still run as before.
+                if sample.value is None:
+                    continue
+                self._measured_powers[bucket] = sample.value
+                bounds = self._algorithm.bounds_of(bucket)
+                if bounds is not None and bounds.inclusion_bounds is None:
+                    self._bounds_event.set()
+            _logger.warning(
+                "OverlappingPowerManagingActor: The power of component IDs %s is not "
+                "measured any more.  While they are not usable, the last value counts.",
+                sorted(bucket),
+            )
+        finally:
+            receiver.close()
+
+    def _stop_tracking_power(self, bucket: Bucket) -> None:
+        """Stop to measure the power of a bucket."""
+        if task := self._power_trackers.pop(bucket, None):
+            task.cancel()
+        self._measured_powers.pop(bucket, None)
+
     async def _update_trackers(self) -> None:
         """Start a tracker for each bucket that needs bounds, and stop the others."""
         buckets = self._algorithm.buckets
@@ -240,6 +304,7 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
         for bucket in self._bounds_trackers.keys() - buckets:
             tracker = self._bounds_trackers.pop(bucket)
             self._sent_power.pop(bucket, None)
+            self._stop_tracking_power(bucket)
             # `cancel_and_await()` would swallow a cancellation of the actor here.
             tracker.task.cancel()
             await asyncio.wait([tracker.task])
@@ -271,6 +336,7 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
             run_forever(lambda: self._track_bounds(bucket, bounds_receiver))
         )
         self._bounds_trackers[bucket] = _BoundsTracker(task, pool, bounds_receiver)
+        self._add_power_tracker(bucket, pool)
 
     async def _send_updated_target_power(
         self, buckets: abc.Set[Bucket], *, repeat: bool = False
@@ -282,6 +348,7 @@ class OverlappingPowerManagingActor(  # pylint: disable=too-many-instance-attrib
             repeat: Whether to send the last power again to those without a target.
         """
         await self._update_trackers()
+        self._algorithm.update_measured_powers(self._measured_powers)
         targets = self._algorithm.calculate_targets()
         if repeat:
             targets = self._sent_power | targets

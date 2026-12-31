@@ -256,6 +256,17 @@ class Program:
         cost = self._minimize({p.column(positive): 1.0 for p in powers})
         return None if cost is None else max(0.0, cost * _WATTS_PER_UNIT)
 
+    def total_with_least_power(self, powers: abc.Collection[Variable]) -> float | None:
+        """Return the total of some powers when they are as small as the limits allow.
+
+        Small means that the sum of the powers without their signs is small.  It is
+        `None` if the limits can't all be kept.
+        """
+        cost = self._minimize({column: 1.0 for power in powers for column in power})
+        if cost is None:
+            return None
+        return round(math.fsum(p.value(self._values) for p in powers), 6) + 0.0
+
     def spread_evenly(self, powers: abc.Collection[Variable]) -> dict[Variable, float]:
         """Give powers shares of their ranges that are as equal as the limits allow.
 

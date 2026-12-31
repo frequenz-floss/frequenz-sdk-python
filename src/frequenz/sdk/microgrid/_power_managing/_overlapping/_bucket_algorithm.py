@@ -54,7 +54,8 @@ def bounds_name(proposal: Proposal) -> str:
 _AllocatedPowers = dict[frozenset[ComponentId], dict[Proposal, Power]]
 """How much power each proposal gets, by the component IDs of its pool.
 
-Proposals without a power, and those that are not used, are left out.
+Proposals without a power, and those that are not used, are left out.  Those for pools
+without any usable component have 0 W.
 """
 
 
@@ -63,7 +64,10 @@ class _Allocation:
     """The powers that the proposals for linked pools lead to."""
 
     targets: dict[Bucket, Power]
-    """The target power of each bucket that has proposals."""
+    """The target power of each bucket that has proposals.
+
+    For one without usable components, it is the power measured on it instead.
+    """
 
     allocated_powers: _AllocatedPowers
 
@@ -84,6 +88,8 @@ class _LinkedPools:
 
     proposals: list[Proposal]
     """The proposals for the pools, from the highest priority down.
+
+    Those for pools without any usable component are left out.
 
     Proposals with the same priority are ordered by their source ID and then by their
     component IDs, both from the highest down, so that the order doesn't depend on when
@@ -128,6 +134,8 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         self._pool_buckets: dict[frozenset[ComponentId], tuple[Bucket, ...]] = {}
         self._next_pool_buckets = self._pool_buckets
         self._bounds: dict[Bucket, SystemBounds] = {}
+        # The power of buckets without a usable component, which can't be controlled.
+        self._measured_powers: dict[Bucket, Power] = {}
         self._target_power: dict[Bucket, Power] = {}
         self._allocated_powers: _AllocatedPowers = {}
         # The warnings of each set of linked pools in the last calculation, and those
@@ -212,7 +220,9 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             < math.inf
         )
         if not valid:
-            bounds = dataclasses.replace(bounds, inclusion_bounds=None)
+            bounds = dataclasses.replace(
+                bounds, inclusion_bounds=None, exclusion_bounds=None
+            )
         if exclusion and (exclusion.lower.isnan() or exclusion.upper.isnan()):
             bounds = dataclasses.replace(bounds, exclusion_bounds=None)
         if self._bounds.get(bucket) == bounds:
@@ -224,10 +234,41 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
                 sorted(bucket),
                 original,
             )
+        was_usable = bucket not in self._bounds or self._is_usable(bucket)
         self._bounds[bucket] = bounds
+        if not was_usable and self._is_usable(bucket) and bucket in self._target_power:
+            # Until now it was the measured power, but 0 W is the last power sent.
+            self._target_power[bucket] = Power.zero()
         self._clear_caches()
         self._use_new_pools()
         return True
+
+    def update_measured_powers(self, powers: typing.Mapping[Bucket, Power]) -> None:
+        """Set the power that is measured on buckets without a usable component.
+
+        Such a component can keep running, for example at its last power.  Its power
+        counts in the totals and bounds of the pools, so that the other buckets make up
+        for it.
+
+        Args:
+            powers: The measured power of each bucket where it is known.  Buckets with
+                usable components, and values that are not finite, are ignored.
+        """
+        # Changes below 1 mW keep the results found so far.
+        measured = {
+            bucket: Power.from_watts(round(power.as_watts(), 3))
+            for bucket, power in powers.items()
+            if bucket in self._bounds
+            and not self._is_usable(bucket)
+            and math.isfinite(power.as_watts())
+        }
+        if measured != self._measured_powers:
+            self._measured_powers = measured
+            self._clear_caches()
+
+    def _is_usable(self, bucket: Bucket) -> bool:
+        """Return whether a bucket has inclusion bounds, so that it can be controlled."""
+        return self._bounds[bucket].inclusion_bounds is not None
 
     def _use_new_pools(self) -> None:
         """Start to use the new pools, if all buckets of all pools have bounds."""
@@ -242,15 +283,20 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         )
         self._pool_buckets = self._next_pool_buckets
         self._clear_caches()
-        self._bounds = {bucket: self._bounds[bucket] for bucket in new}
         # The components keep the last power sent for a split bucket until its parts get
-        # their own.  Until then, each part counts as having its share of it.
+        # their own.  Until then, each part counts as having its share of it.  For a
+        # bucket without usable components, that was 0 W.
         self._target_power = {
-            bucket: power * (len(bucket) / len(old))
+            bucket: (
+                power * (len(bucket) / len(old))
+                if bucket == old or self._is_usable(old)
+                else Power.zero()
+            )
             for old, power in self._target_power.items()
             for bucket in new
             if bucket <= old
         }
+        self._bounds = {bucket: self._bounds[bucket] for bucket in new}
 
     def update_proposal(self, proposal: Proposal) -> None:
         """Add or replace a proposal, or withdraw it if it has no power and no bounds.
@@ -331,12 +377,18 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         Returns:
             The power to set for each bucket that has proposals.  A bucket whose last
                 proposal was withdrawn gets the default power once.  While it has no
-                inclusion bounds, it gets 0 W first, unless it has 0 W already, and the
-                default power when it has them.  Other buckets are left out: those that
-                have never had a proposal, and those whose last one expired.
+                inclusion bounds, it gets 0 W first, unless its last power in the
+                reports was 0 W already, and the default power when it has them.  Other
+                buckets are left out: those that have never had a proposal, and those
+                whose last one expired.  A bucket without usable components gets 0 W,
+                whatever is measured on it.
         """
         targets, self._allocated_powers = self._allocate_all()
         last, self._target_power = self._target_power, dict(targets)
+        # The power that is measured on these counts in the reports, but isn't set.
+        targets.update(
+            {b: Power.zero() for b in targets if not self._is_usable(b)},
+        )
         for bucket in sorted(last.keys() - targets.keys(), key=min):
             if (bounds := self._bounds[bucket].inclusion_bounds) is None:
                 # It gets the default power once a component is usable again.
@@ -362,7 +414,11 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             if linked_pools.allocation is None:
                 linked_pools.error = None
                 try:
-                    linked_pools.allocation = self._allocate_linked_pools(linked_pools)
+                    linked_pools.allocation = (
+                        self._allocate_linked_pools(linked_pools)
+                        if linked_pools.proposals
+                        else self._measured_allocation(linked_pools)
+                    )
                 except SolverError as error:
                     unsolved.add(linked_pools.buckets)
                     self._log_unsolved(linked_pools, error)
@@ -370,9 +426,28 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             targets.update(found.targets)
             allocated.update(found.allocated_powers)
             warnings[linked_pools.buckets] = found.warnings
+        for pool, proposals in self._proposals.items():
+            buckets = self.buckets_of(pool)
+            if buckets and not any(map(self._is_usable, buckets)):
+                allocated[pool] = {
+                    proposal: Power.zero()
+                    for proposal in proposals
+                    if proposal.preferred_power is not None
+                }
         self._log_new_warnings(warnings)
         self._unsolved = unsolved
         return targets, allocated
+
+    def _measured_allocation(self, linked_pools: _LinkedPools) -> _Allocation:
+        """Return the powers of linked pools that all have no usable component."""
+        return _Allocation(
+            targets={
+                b: Power.from_watts(self._inclusion_range(b)[0])
+                for b in linked_pools.buckets
+            },
+            allocated_powers={},
+            warnings=[],
+        )
 
     def _last_allocation(self, linked_pools: _LinkedPools) -> _Allocation:
         """Return the powers that linked pools got in the last calculation.
@@ -410,7 +485,9 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             error,
             linked_pools.proposals,
             {
-                str(sorted(bucket)): self._bounds[bucket]
+                str(sorted(bucket)): self._measured_powers.get(
+                    bucket, self._bounds[bucket]
+                )
                 for bucket in sorted(linked_pools.buckets, key=min)
             },
         )
@@ -430,6 +507,9 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         Returns:
             The target power of the pool's buckets, the total power set for the pool's
                 proposals with the priority, and the bounds available to the actor.
+                The power that is measured on buckets without usable components counts
+                in the target power and the bounds, if another bucket of the pool has
+                usable components.  Otherwise the target power is 0 W.
                 They are all `None` if the pool is not in use yet.  The target and
                 allocated powers are those of the last calculation.  An expired proposal
                 doesn't count in the allocated power any more, but still counts in the
@@ -445,6 +525,8 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
         if key not in self._report_bounds:
             self._report_bounds[key] = self._available_bounds(buckets, priority)
         targets = [self._target_power[b] for b in buckets if b in self._target_power]
+        if targets and not any(map(self._is_usable, buckets)):
+            targets = [Power.zero()]
         allocated = [
             power
             for proposal, power in self._allocated_powers.get(component_ids, {}).items()
@@ -475,7 +557,9 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             linked: dict[frozenset[Bucket], list[Proposal]] = {}
             for pool, pool_proposals in self._proposals.items():
                 if buckets := linked_buckets(self.buckets_of(pool), links):
-                    linked.setdefault(buckets, []).extend(pool_proposals)
+                    proposals = linked.setdefault(buckets, [])
+                    if any(map(self._is_usable, self.buckets_of(pool))):
+                        proposals.extend(pool_proposals)
             self._linked_pools_cache = [
                 _LinkedPools(
                     buckets=buckets,
@@ -562,11 +646,12 @@ class BucketAlgorithm(abc.ABC):  # pylint: disable=too-many-instance-attributes
             bucket: The bucket.
 
         Returns:
-            The inclusion bounds, or 0 W to 0 W if there are none, so that the target
-                power is forced to zero.
+            The inclusion bounds.  If there are none, the bucket can't be controlled,
+                and both are the power that is measured on it, or 0 W if it isn't known.
         """
         if (bounds := self._bounds[bucket].inclusion_bounds) is None:
-            return 0.0, 0.0
+            power = self._measured_powers.get(bucket, Power.zero()).as_watts()
+            return power, power
         return bounds.lower.as_watts(), bounds.upper.as_watts()
 
     def _exclusion_range(self, bucket: Bucket) -> tuple[float, float] | None:

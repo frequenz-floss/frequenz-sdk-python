@@ -12,7 +12,8 @@ other buckets, but not change how much they get.
 The proposals down to any priority must keep these limits without counting on the ones
 below them:
 
-- The power of each bucket is within the bucket's bounds.
+- The power of each bucket is within the bucket's bounds.  Without bounds, it is the
+  power measured on the bucket.
 - For a proposal with bounds, its power and those below it add up to a total within
   these bounds, in the buckets of its pool.
 
@@ -44,6 +45,7 @@ from ._bucket_algorithm import (
 )
 from ._buckets import Bucket
 from ._program import (
+    EPSILON,
     Goal,
     Program,
     Rank,
@@ -91,6 +93,7 @@ class _Split:
         powers_without_proposals: abc.Mapping[Bucket, float],
         placed: list[_PlacedProposal],
         open_buckets: tuple[Bucket, ...] | None = None,
+        measured: abc.Mapping[Bucket, float] | None = None,
     ) -> None:
         """Set up the program that splits the powers over the buckets.
 
@@ -100,6 +103,8 @@ class _Split:
                 one.
             placed: The proposals placed so far, from the highest priority down.
             open_buckets: The buckets of one below them, whose power is still open.
+            measured: The power of buckets that can't be controlled.  When given, the
+                limits of proposals without a power allow at least the total of these.
         """
         self.program = Program()
         self._parts: dict[int, dict[Bucket, Variable]] = {}
@@ -123,10 +128,14 @@ class _Split:
                 if other.limit is None or set(other.buckets).isdisjoint(buckets):
                     continue
                 others = math.fsum(rest.get(bucket, 0.0) for bucket in other.buckets)
+                lower, upper = other.limit
+                if measured and other.power is None:
+                    fixed = math.fsum(measured.get(b, 0.0) for b in other.buckets)
+                    lower, upper = min(lower, fixed), max(upper, fixed)
                 self.program.limit(
                     self.parts_in(other.buckets, above),
-                    other.limit[0] - others,
-                    other.limit[1] - others,
+                    lower - others,
+                    upper - others,
                     goal=Goal(
                         bounds_name(other.proposal),
                         (
@@ -196,7 +205,9 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
             (bucket,) = linked_pools.buckets
             targets = {bucket: self._single_target(bucket, placed)}
         else:
-            powers, missed = self._split_evenly(placed, linked_pools.buckets)
+            powers, missed = self._split_evenly(
+                [*placed, *self._make_up_for_measured(placed)], linked_pools.buckets
+            )
             targets = {b: Power.from_watts(power) for b, power in powers.items()}
             warnings += missed
         allocated: _AllocatedPowers = {}
@@ -205,8 +216,9 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
                 allocated.setdefault(item.proposal.component_ids, {})[item.proposal] = (
                     Power.from_watts(item.power)
                 )
-        if any(self._target_power.get(b) != target for b, target in targets.items()):
-            _log_allocations(placed, targets)
+        set_powers = {b: power for b, power in targets.items() if self._is_usable(b)}
+        if any(self._target_power.get(b) != power for b, power in set_powers.items()):
+            _log_allocations(placed, set_powers, targets)
         return _Allocation(
             targets=targets, allocated_powers=allocated, warnings=warnings
         )
@@ -220,6 +232,8 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
         They reach from the lowest to the highest power that a proposal with this
         priority can get, while the higher priorities keep theirs.
         """
+        if not any(map(self._is_usable, buckets)):
+            return Bounds(Power.zero(), Power.zero())
         above = [
             item
             for linked_pools in self._linked_pools_of(buckets)
@@ -256,7 +270,9 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
         placed: list[_PlacedProposal] = []
         for proposal in proposals:
             buckets = self.buckets_of(proposal.component_ids)
-            room, split = self._room(placed, buckets)
+            room, split = self._room(
+                placed, buckets, without_power=proposal.preferred_power is None
+            )
             lower, upper = bounds_range(proposal)
             # When the limits above leave no powers, there's no room for it.
             if room is None or upper < lower:
@@ -274,14 +290,85 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
             placed.append(item)
         return placed
 
+    def _make_up_for_measured(
+        self, placed: list[_PlacedProposal]
+    ) -> list[_PlacedProposal]:
+        """Return the power that keeps limits next to buckets that can't be controlled.
+
+        Buckets whose proposals have no power stay at 0 W.  When components that are not
+        usable keep running in the same pool, that can break its limits.  Then the usable
+        buckets get as much power as it takes to keep these.
+
+        Args:
+            placed: The proposals that are used.
+
+        Returns:
+            The power, below all proposals, or an empty list if none is needed.
+        """
+        measured = self._powers_of_unusable(b for item in placed for b in item.buckets)
+
+        def excess(item: _PlacedProposal, total: float) -> float:
+            """Return how far a total is outside the limits of a proposal."""
+            lower, upper = item.limit or (total, total)
+            return max(lower - total, total - upper, 0.0)
+
+        # The limits that the measured power breaks more than 0 W would.  In the pool of
+        # a power above, the measured power is already a part of that power.
+        broken: list[_PlacedProposal] = []
+        above: set[Bucket] = set()
+        for item in placed:
+            if item.power is not None:
+                above.update(item.buckets)
+                continue
+            total = math.fsum(measured.get(b, 0.0) for b in {*item.buckets} - above)
+            if excess(item, total) > excess(item, 0.0) + EPSILON:
+                broken.append(item)
+        if not broken:
+            return []
+        # The powers are found together, because what one pool needs can break the
+        # limits of another one.
+        buckets = tuple(
+            sorted(
+                {b for item in placed if item.power is None for b in item.buckets}
+                - measured.keys(),
+                key=min,
+            )
+        )
+        used = {bucket for item in placed for bucket in item.buckets}
+        ranges = {bucket: self._inclusion_range(bucket) for bucket in used}
+        split = _Split(ranges, self._powers_without_proposals(ranges), placed, buckets)
+        least = split.program.total_with_least_power(split.open_parts)
+        if least is None:
+            split.program.relax_goals()
+            least = split.program.total_with_least_power(split.open_parts)
+        if not buckets or least is None:
+            return []
+        item = _PlacedProposal(buckets, broken[0].proposal, (least, least))
+        _place_power(item, least, split)
+        return [item] if least or item.opposing > EPSILON else []
+
+    def _powers_of_unusable(self, buckets: abc.Iterable[Bucket]) -> dict[Bucket, float]:
+        """Return the measured power of those buckets that can't be controlled."""
+        return {
+            bucket: self._inclusion_range(bucket)[0]
+            for bucket in buckets
+            if not self._is_usable(bucket)
+        }
+
     def _room(
-        self, placed: list[_PlacedProposal], buckets: tuple[Bucket, ...]
+        self,
+        placed: list[_PlacedProposal],
+        buckets: tuple[Bucket, ...],
+        *,
+        without_power: bool = False,
     ) -> tuple[tuple[float, float] | None, _Split | None]:
         """Return the range that the powers placed so far leave for the next one.
 
         Args:
             placed: The proposals placed so far.
             buckets: The buckets for the power.
+            without_power: Whether the next one has only bounds.  Then other buckets
+                can keep the limits above that a measured power breaks.
 
         Returns:
             The range, or `None` if the limits leave no powers, and the ways to split
@@ -295,7 +382,16 @@ class OverlappingShiftingMatryoshka(BucketAlgorithm):
             return (lower - power, upper - power), None
         used = {bucket for item in placed for bucket in item.buckets} | set(buckets)
         ranges = {bucket: self._inclusion_range(bucket) for bucket in used}
-        split = _Split(ranges, self._powers_without_proposals(ranges), placed, buckets)
+        rest = self._powers_without_proposals(ranges)
+        measured = self._powers_of_unusable(ranges)
+        if not any(measured.values()) or not without_power:
+            split = _Split(ranges, rest, placed, buckets)
+            room = split.program.range(split.open_parts)
+            if room is not None or not any(measured.values()):
+                return room, split
+        # The measured power can break a limit above.  `_make_up_for_measured()` keeps it
+        # in the end, also with other buckets.
+        split = _Split(ranges, rest, placed, buckets, measured)
         return split.program.range(split.open_parts), split
 
     def _split_evenly(
@@ -388,23 +484,33 @@ def _directions_against(power: float) -> list[bool]:
 
 
 def _log_allocations(
-    placed: list[_PlacedProposal], targets: dict[Bucket, Power]
+    placed: list[_PlacedProposal],
+    set_powers: dict[Bucket, Power],
+    targets: dict[Bucket, Power],
 ) -> None:
-    """Log the power of each proposal for linked pools, if any has one, and the targets.
+    """Log the power of each proposal for linked pools, and the targets.
+
+    Nothing is logged if no proposal has a power and all buckets are usable.
 
     Args:
         placed: The proposals that are used.
-        targets: The target power of each bucket.
+        set_powers: The target power of each bucket with usable components.
+        targets: The same, with the power measured on each of the other buckets.
     """
+    measured = {b: power for b, power in targets.items() if b not in set_powers}
     powers = [
         f"{item.proposal.source_id!r} for {sorted(item.proposal.component_ids)}: "
         f"{Power.from_watts(item.power)}"
         for item in placed
         if item.power is not None
     ]
-    if powers:
+    if powers or measured:
         _logger.info(
-            "PowerManager allocations: {%s}, target powers: {%s}",
+            "PowerManager allocations: {%s}, target powers: {%s}%s",
             ", ".join(powers),
-            ", ".join(f"{sorted(b)}: {target}" for b, target in targets.items()),
+            ", ".join(f"{sorted(b)}: {power}" for b, power in set_powers.items()),
+            "".join(
+                f", {sorted(b)} is not usable and measured at {power}"
+                for b, power in measured.items()
+            ),
         )

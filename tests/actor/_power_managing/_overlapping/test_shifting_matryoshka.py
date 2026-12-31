@@ -321,6 +321,54 @@ async def test_shifting_places_failed_linked_pools_again(
     assert tester.allocated(ids(A, B), 5) == 40.0
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+async def test_shifting_makes_up_for_unusable_buckets(sign: float) -> None:
+    """The power of a bucket that can't be controlled counts in totals and bounds."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-100.0, 100.0), C: (-100.0, 100.0)},
+        [ids(A, B, C), ids(B)],
+    )
+    algorithm, pool = tester.algorithm, ids(A, B, C)
+    tester.propose(pool, priority=5, power=30.0 * sign)
+    algorithm.update_bounds(ids(B), no_system_bounds())
+    tester.calculate()
+    assert (tester.target(A, C), tester.target(B)) == (30.0 * sign, 0.0)
+
+    # B keeps running at its last power.
+    algorithm.update_measured_powers({ids(B): Power.from_watts(20.0 * sign)})
+    tester.calculate()
+    assert tester.target(A, C) == pytest.approx(10.0 * sign)
+    assert tester.target(B) == 0.0
+    report = algorithm.get_status(pool, 5)
+    assert report.target_power is not None
+    assert report.target_power.as_watts() == pytest.approx(30.0 * sign)
+    assert tester.bounds(pool, 5) == pytest.approx(
+        (-200.0 + 20.0 * sign, 200.0 + 20.0 * sign)
+    )
+
+    # Bounds of the total hold too, also when only the others can keep them.
+    limits = (None, 5.0) if sign > 0 else (-5.0, None)
+    tester.propose(pool, priority=9, power=None, bounds=limits)
+    assert tester.target(A, C) == pytest.approx(-15.0 * sign)
+
+
+async def test_shifting_proposal_for_an_unusable_bucket_sets_nothing() -> None:
+    """A proposal for a bucket that can't be controlled doesn't change the others."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        {A: (-100.0, 100.0), B: (-100.0, 100.0)},
+        [ids(A, B), ids(B)],
+    )
+    tester.algorithm.update_bounds(ids(B), no_system_bounds())
+    tester.algorithm.update_measured_powers({ids(B): Power.from_watts(20.0)})
+    tester.propose(ids(B), priority=9, power=5.0, bounds=(None, 5.0))
+    tester.propose(ids(A, B), priority=1, power=30.0)
+    assert (tester.target(A), tester.target(B)) == (10.0, 0.0)
+    assert tester.allocated(ids(B), 9) == 0.0
+    assert tester.allocated(ids(A, B), 1) == 30.0
+
+
 async def test_shifting_single_power_left_keeps_lower_proposal() -> None:
     """A proposal is used when the bounds above it leave exactly one power for it."""
     tester = Harness(
@@ -726,3 +774,131 @@ def test_shifting_refuses_other_default_powers() -> None:
     """The algorithm works only with a default power of 0 W."""
     with pytest.raises(AssertionError):
         OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.MIN)
+
+
+async def test_equal_priorities_of_different_pools_dont_depend_on_the_order() -> None:
+    """Which of two equal proposals comes first doesn't depend on when it was sent."""
+    found = []
+    pools = [(ids(A, B), 150.0), (ids(B, C), 200.0)]
+    for sends in (pools, pools[::-1]):
+        tester = Harness(
+            OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+            dict.fromkeys((A, B, C), (-100.0, 100.0)),
+            [ids(A, B), ids(B, C)],
+        )
+        for pool, power in sends:
+            tester.propose(pool, priority=1, power=power)
+        found.append([tester.allocated(pool, 1) for pool, _ in pools])
+    assert found[0] == found[1]
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+async def test_limits_without_a_power_hold_next_to_unusable_buckets(
+    sign: float,
+) -> None:
+    """The usable buckets make up for a stuck one as far as a limit needs it."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        dict.fromkeys((A, B), (-100.0, 100.0)),
+        [ids(A, B), ids(B)],
+    )
+    tester.algorithm.update_bounds(ids(B), no_system_bounds())
+    tester.algorithm.update_measured_powers({ids(B): Power.from_watts(20.0 * sign)})
+    limits = (None, 10.0) if sign > 0 else (-10.0, None)
+    tester.propose(ids(A, B), priority=9, power=None, bounds=limits)
+    assert (tester.target(A), tester.target(B)) == pytest.approx((-10.0 * sign, 0.0))
+    assert tester.algorithm.get_status(ids(A, B), 9).allocated_power is None
+    # Within the limit, the others stay at 0 W.
+    tester.algorithm.update_measured_powers({ids(B): Power.from_watts(5.0 * sign)})
+    tester.calculate()
+    assert tester.target(A) == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "proposals, expected",
+    [
+        pytest.param(
+            [(ids(B, C), None, (None, 10.0)), (ids(A, B), None, (None, 5.0))],
+            [-15.0, 0.0, -10.0],
+            id="two-limits",
+        ),
+        pytest.param(
+            [(ids(A, B, C), None, (None, 30.0)), (ids(B, C), None, (None, 5.0))],
+            [0.0, 0.0, -15.0],
+            id="nested-outer-first",
+        ),
+        pytest.param(
+            [(ids(B, C), None, (None, 5.0)), (ids(A, B, C), None, (None, 30.0))],
+            [0.0, 0.0, -15.0],
+            id="nested-inner-first",
+        ),
+        pytest.param(
+            [(ids(A, B), None, (None, 10.0)), (ids(B, C), 30.0, (None, None))],
+            [-10.0, 0.0, 10.0],
+            id="limit-above-a-power",
+        ),
+        pytest.param(
+            [(ids(C), None, (5.0, None)), (ids(B, C), None, (None, 50.0))],
+            [None, 0.0, 0.0],
+            id="no-limit-broken",
+        ),
+    ],
+)
+async def test_limits_next_to_an_unusable_bucket_take_the_least_power(
+    proposals: list[
+        tuple[frozenset[ComponentId], float | None, tuple[float | None, float | None]]
+    ],
+    expected: list[float | None],
+) -> None:
+    """Limits of several pools hold, and no battery moves more than that needs."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        dict.fromkeys((A, B, C), (-100.0, 100.0)),
+        [*(pool for pool, _, _ in proposals), ids(A), ids(B), ids(C)],
+    )
+    tester.algorithm.update_bounds(ids(B), no_system_bounds())
+    tester.algorithm.update_measured_powers({ids(B): Power.from_watts(20.0)})
+    for index, (pool, power, bounds) in enumerate(proposals):
+        tester.propose(pool, 9 - index, power, bounds)
+    targets = [tester.targets.get(ids(component)) for component in (A, B, C)]
+    assert [None if t is None else t.as_watts() for t in targets] == [
+        value if value is None else pytest.approx(value) for value in expected
+    ]
+
+
+async def test_opposite_measured_powers_dont_hide_a_broken_limit() -> None:
+    """A measured power that a proposal above makes up for doesn't count twice."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        dict.fromkeys((A, B, C, D), (-100.0, 100.0)),
+        [ids(B, C), ids(A, B, C, D), ids(A), ids(B)],
+    )
+    measured = {ids(A): 20.0, ids(B): -35.0}
+    for bucket in measured:
+        tester.algorithm.update_bounds(bucket, no_system_bounds())
+    tester.algorithm.update_measured_powers(
+        {bucket: Power.from_watts(power) for bucket, power in measured.items()}
+    )
+    tester.propose(ids(B, C), priority=9, power=0.0)
+    tester.propose(ids(A, B, C, D), priority=8, power=None, bounds=(None, 0.0))
+    # The 35 W that C gets for the higher priority are for B.  A needs 20 W less.
+    assert tester.target(C) + tester.target(D) == pytest.approx(15.0)
+
+
+async def test_power_that_keeps_a_limit_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The log shows why batteries get a power although no proposal has one."""
+    tester = Harness(
+        OverlappingShiftingMatryoshka(timedelta(seconds=60.0), DefaultPower.ZERO),
+        dict.fromkeys((A, B), (-100.0, 100.0)),
+        [ids(A, B), ids(B)],
+    )
+    tester.algorithm.update_bounds(ids(B), no_system_bounds())
+    tester.algorithm.update_measured_powers({ids(B): Power.from_watts(20.0)})
+    with caplog.at_level(logging.INFO):
+        tester.propose(ids(A, B), priority=9, power=None, bounds=(None, 10.0))
+    assert caplog.messages[-1] == (
+        "PowerManager allocations: {}, target powers: {[ComponentId(1)]: -10 W}, "
+        "[ComponentId(2)] is not usable and measured at 20 W"
+    )
