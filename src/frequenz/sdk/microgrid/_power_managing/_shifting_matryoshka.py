@@ -231,7 +231,7 @@ class ShiftingMatryoshka(BaseAlgorithm):
                 system_bounds.inclusion_bounds is None
                 and system_bounds.exclusion_bounds is None
             ):
-                if proposal is not None:
+                if proposal is not None and not proposal.is_withdrawal:
                     _logger.warning(
                         "PowerManagingActor: No system bounds available for component "
                         + "IDs %s, but a proposal was given.  The proposal will be "
@@ -279,11 +279,7 @@ class ShiftingMatryoshka(BaseAlgorithm):
             bucket = self._component_buckets.setdefault(component_ids, set())
             if proposal in bucket:
                 bucket.remove(proposal)
-            if (
-                proposal.preferred_power is not None
-                or proposal.bounds.lower is not None
-                or proposal.bounds.upper is not None
-            ):
+            if not proposal.is_withdrawal:
                 bucket.add(proposal)
             elif not bucket:
                 del self._component_buckets[component_ids]

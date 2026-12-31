@@ -29,7 +29,7 @@ from ...microgrid._power_distributing._unreachable_power import (
     UnreachablePowerTracker,
 )
 from ...microgrid._power_distributing.result import PowerBounds
-from .._base_types import Sample, SystemBounds
+from .._base_types import Sample, SystemBounds, no_system_bounds
 from ._component_metrics import ComponentMetricsData
 
 _logger = logging.getLogger(__name__)
@@ -694,11 +694,7 @@ class PowerBoundsCalculator(MetricCalculator[SystemBounds]):
             )
 
         if timestamp == _MIN_TIMESTAMP:
-            return SystemBounds(
-                timestamp=datetime.now(tz=timezone.utc),
-                inclusion_bounds=None,
-                exclusion_bounds=None,
-            )
+            return no_system_bounds()
 
         if (unreachable_power := self.unreachable_power.power) is not None:
             inclusion_bounds_lower += unreachable_power

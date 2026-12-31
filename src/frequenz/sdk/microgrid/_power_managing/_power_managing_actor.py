@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import assert_never
 
 from frequenz.channels import Receiver, Sender, select, selected_from
@@ -25,7 +25,7 @@ from typing_extensions import override
 from ..._internal._asyncio import run_forever
 from ..._internal._channels import ChannelRegistry
 from ...actor import Actor
-from ...timeseries._base_types import SystemBounds
+from ...timeseries._base_types import SystemBounds, no_system_bounds
 from .. import _data_pipeline, _power_distributing
 from ._base_classes import (
     BaseAlgorithm,
@@ -177,11 +177,7 @@ class PowerManagingActor(Actor):
             )
             assert_never(self._component_class)
 
-        self._system_bounds[component_ids] = SystemBounds(
-            timestamp=datetime.now(tz=timezone.utc),
-            inclusion_bounds=None,
-            exclusion_bounds=None,
-        )
+        self._system_bounds[component_ids] = no_system_bounds()
 
         # Start the bounds tracker, for ongoing updates.
         self._bound_tracker_tasks[component_ids] = asyncio.create_task(

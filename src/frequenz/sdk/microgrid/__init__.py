@@ -389,6 +389,12 @@ default power, within the bounds set by the proposals.  If the available powers 
 outside those bounds, the components get the closest available power.  If only powers
 inside the exclusion bounds are left, they get zero.  The bounds set by the proposals
 don't change a default power of zero.
+
+A pool can have no bounds, for example while none of its PV inverters is usable.  If it
+has proposals from before, its target power is then zero.  If it has none, a new
+proposal is ignored, and has to be sent again when the bounds are back.  If the only
+proposal left is withdrawn during that time, no default power is sent, not even when the
+bounds come back.
 """  # noqa: D205, D400, E501
 
 from datetime import timedelta

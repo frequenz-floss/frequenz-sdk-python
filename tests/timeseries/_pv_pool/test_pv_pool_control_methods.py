@@ -517,3 +517,41 @@ class TestPVPoolControl:
             ids[3]: 0.0,
         }
         feeder.cancel()
+
+    async def test_no_usable_pv_inverter(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """The reports have no bounds only while no PV inverter is usable."""
+        feeder = UnreachablePowerFeeder(mocker, 0.0)
+        feeder.start()
+
+        def has_full_bounds(report: PVPoolReport) -> bool:
+            return (
+                report.bounds is not None
+                and report.bounds.lower == Power.from_watts(-100000.0)
+            )
+
+        await self._init_pv_inverters(mocks)
+        pv_pool = microgrid.new_pv_pool(priority=5)
+        bounds_rx = pv_pool.power_status.new_receiver()
+        await self._recv_reports_until(bounds_rx, has_full_bounds)
+        await pv_pool.propose_power(Power.from_watts(-50000.0))
+        async with asyncio.timeout(5.0):
+            await self._recv_reports_until(
+                bounds_rx, lambda x: x.target_power == Power.from_watts(-50000.0)
+            )
+
+        await self._fail_pv_inverters(list(mocks.microgrid.pv_inverter_ids), mocks)
+        async with asyncio.timeout(5.0):
+            report = await self._recv_reports_until(
+                bounds_rx, lambda x: x.bounds is None
+            )
+        assert report is not None
+        assert report.bounds is None
+        assert report.target_power == Power.zero()
+
+        await self._fail_pv_inverters([], mocks)
+        async with asyncio.timeout(5.0):
+            report = await self._recv_reports_until(bounds_rx, has_full_bounds)
+        self._assert_report(report, power=-50000.0, lower=-100000.0, upper=0.0)
+        feeder.cancel()

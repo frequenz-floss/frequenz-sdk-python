@@ -24,4 +24,8 @@ class EVChargerPoolReport(ComponentPoolReport, typing.Protocol):
 
         These bounds are adjusted to any restrictions placed by actors with higher
         priorities.
+
+        They are `None` until the first bounds are known.  While no EV charger is
+        usable, for example because no EV is plugged in, they are based on the last
+        known bounds.
         """
