@@ -426,3 +426,41 @@ class TestSteamBoilerPoolControl:
             ids[3]: 40000.0,
         }
         feeder.cancel()
+
+    async def test_no_usable_steam_boiler(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """The reports have no bounds only while no steam boiler is usable."""
+        feeder = UnreachablePowerFeeder(mocker, 0.0)
+        feeder.start()
+
+        def has_full_bounds(report: SteamBoilerPoolReport) -> bool:
+            return (
+                report.bounds is not None
+                and report.bounds.upper == Power.from_watts(100000.0)
+            )
+
+        await self._init_steam_boilers(mocks)
+        steam_boiler_pool = microgrid.new_steam_boiler_pool(priority=5)
+        bounds_rx = steam_boiler_pool.power_status.new_receiver()
+        await self._recv_reports_until(bounds_rx, has_full_bounds)
+        await steam_boiler_pool.propose_power(Power.from_watts(50000.0))
+        async with asyncio.timeout(5.0):
+            await self._recv_reports_until(
+                bounds_rx, lambda x: x.target_power == Power.from_watts(50000.0)
+            )
+
+        await self._fail_steam_boilers(list(mocks.microgrid.steam_boiler_ids), mocks)
+        async with asyncio.timeout(5.0):
+            report = await self._recv_reports_until(
+                bounds_rx, lambda x: x.bounds is None
+            )
+        assert report is not None
+        assert report.bounds is None
+        assert report.target_power == Power.zero()
+
+        await self._fail_steam_boilers([], mocks)
+        async with asyncio.timeout(5.0):
+            report = await self._recv_reports_until(bounds_rx, has_full_bounds)
+        self._assert_report(report, power=50000.0, lower=0.0, upper=100000.0)
+        feeder.cancel()

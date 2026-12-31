@@ -21,11 +21,14 @@ from .._base_types import Bounds, SystemBounds
 class EVCSystemBoundsTracker(BackgroundService):
     """Track the system bounds for the EV chargers.
 
-    System bounds are the aggregate bounds for the EV chargers in the pool that are
-    working and have an EV attached to them.  They are calculated from the individual
+    System bounds are the aggregate bounds for the usable EV chargers in the pool,
+    which are the ones that are working or uncertain.  An EV charger is only working
+    while it has an EV attached to it.  The bounds are calculated from the individual
     bounds received from the microgrid API.
 
-    The system bounds are sent to the `bounds_sender` whenever they change.
+    The system bounds are sent to the `bounds_sender` whenever they change.  Nothing is
+    sent when no EV charger is usable any more, so the last bounds stay.  This is the
+    normal state while no EV is plugged in.
     """
 
     def __init__(

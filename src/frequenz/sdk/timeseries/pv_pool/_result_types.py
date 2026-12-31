@@ -24,4 +24,7 @@ class PVPoolReport(ComponentPoolReport, typing.Protocol):
 
         These bounds are adjusted to any restrictions placed by actors with higher
         priorities.
+
+        They are `None` while no bounds are known, for example because no PV inverter
+        is usable.
         """

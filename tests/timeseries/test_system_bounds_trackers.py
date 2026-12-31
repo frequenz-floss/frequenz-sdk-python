@@ -1,7 +1,7 @@
 # License: MIT
 # Copyright © 2026 Frequenz Energy-as-a-Service GmbH
 
-"""Tests for the system bounds trackers of the PV and steam boiler pools."""
+"""Tests for the system bounds trackers of the component pools."""
 
 import asyncio
 import typing
@@ -17,9 +17,16 @@ from pytest_mock import MockerFixture
 
 from frequenz.sdk import timeseries
 from frequenz.sdk.actor import BackgroundService
-from frequenz.sdk.microgrid._old_component_data import InverterData, SteamBoilerData
+from frequenz.sdk.microgrid._old_component_data import (
+    EVChargerData,
+    InverterData,
+    SteamBoilerData,
+)
 from frequenz.sdk.microgrid._power_distributing import ComponentPoolStatus
 from frequenz.sdk.timeseries._base_types import SystemBounds
+from frequenz.sdk.timeseries.ev_charger_pool._system_bounds_tracker import (
+    EVCSystemBoundsTracker,
+)
 from frequenz.sdk.timeseries.pv_pool._system_bounds_tracker import (
     PVSystemBoundsTracker,
 )
@@ -27,7 +34,11 @@ from frequenz.sdk.timeseries.steam_boiler_pool._system_bounds_tracker import (
     SteamBoilerSystemBoundsTracker,
 )
 
-from ..utils.component_data_wrapper import InverterDataWrapper, SteamBoilerDataWrapper
+from ..utils.component_data_wrapper import (
+    EvChargerDataWrapper,
+    InverterDataWrapper,
+    SteamBoilerDataWrapper,
+)
 from ..utils.receive_timeout import Timeout, receive_timeout
 from ..utils.unreachable_power import UnreachablePowerFeeder
 
@@ -147,6 +158,13 @@ class BoundsTrackerTester:
             Power.from_watts(-exclusion_watts), Power.from_watts(exclusion_watts)
         )
 
+    async def expect_message_without_bounds(self) -> None:
+        """Check that the message sent next has `None` for both bounds."""
+        bounds = await receive_timeout(self._bounds_rx, timeout=1.0)
+        assert isinstance(bounds, SystemBounds)
+        assert bounds.inclusion_bounds is None
+        assert bounds.exclusion_bounds is None
+
     async def expect_nothing_sent(self) -> None:
         """Check that no message arrives within a short wait."""
         assert await receive_timeout(self._bounds_rx) is Timeout
@@ -224,4 +242,51 @@ async def test_changed_exclusion_bounds_are_sent(tester: BoundsTrackerTester) ->
         await tester.send_data(component_id, 1.0, exclusion_watts=100.0)
         await tester.expect_bounds(1.0, exclusion_watts=100.0)
         await tester.send_data(component_id, 1.0, exclusion_watts=100.0)
+        await tester.expect_nothing_sent()
+
+
+async def test_one_message_without_bounds_is_sent(tester: BoundsTrackerTester) -> None:
+    """One message without bounds is sent when no component is usable any more.
+
+    No message is sent before the first bounds, and the bounds come back as soon as a
+    component is usable again.
+    """
+    component_id = ComponentId(8)
+    async with tester.run({component_id}):
+        await tester.set_usable()
+        await tester.expect_nothing_sent()
+
+        await tester.set_usable(component_id)
+        await tester.send_data(component_id, 1.0)
+        await tester.expect_bounds(1.0)
+
+        await tester.set_usable()
+        await tester.expect_message_without_bounds()
+
+        await tester.set_usable()
+        await tester.send_data(component_id, 0.5)
+        await tester.expect_nothing_sent()
+
+        await tester.set_usable(component_id)
+        await tester.expect_bounds(0.5)
+
+
+async def test_ev_charger_bounds_stay(mocker: MockerFixture) -> None:
+    """The last bounds of EV chargers stay when no EV charger is usable any more."""
+    tester = BoundsTrackerTester(
+        mocker,
+        data_type=EVChargerData,
+        new_data=EvChargerDataWrapper,
+        new_tracker=EVCSystemBoundsTracker,
+        inclusion_watts=(0.0, 5000.0),
+    )
+    component_id = ComponentId(8)
+    async with tester.run({component_id}):
+        await tester.set_usable(component_id)
+        # Data that arrives before the status is dropped.
+        await asyncio.sleep(0.01)
+        await tester.send_data(component_id, 1.0)
+        await tester.expect_bounds(1.0)
+
+        await tester.set_usable()
         await tester.expect_nothing_sent()

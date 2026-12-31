@@ -35,6 +35,10 @@ class StatefulTester:
             max_proposal_age=timedelta(seconds=60.0), default_power=default_power
         )
 
+    def set_system_bounds(self, system_bounds: _base_types.SystemBounds) -> None:
+        """Set the system bounds for the following calls."""
+        self._system_bounds = system_bounds
+
     def tgt_power(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         priority: int,
@@ -711,22 +715,55 @@ async def test_matryoshka_bounds_only_zero_default() -> None:
     tester.tgt_power(priority=1, power=None, bounds=(None, None), expected=0.0)
 
 
-async def test_matryoshka_bounds_only_no_system_bounds() -> None:
-    """When the system bounds become unavailable, bounds-only proposals get 0 W."""
+@pytest.mark.parametrize("power, expected", [(None, -60.0), (-50.0, -50.0)])
+async def test_matryoshka_no_system_bounds(
+    power: float | None, expected: float
+) -> None:
+    """With proposals, the target power is 0 W until the system bounds are back."""
     components = frozenset({ComponentId(2)})
     tester = StatefulTester(components, _system_bounds(-100.0, 0.0), DefaultPower.MIN)
 
-    tester.tgt_power(priority=5, power=None, bounds=(-30.0, None), expected=-30.0)
+    tester.tgt_power(priority=5, power=power, bounds=(-60.0, None), expected=expected)
 
-    no_bounds = _base_types.SystemBounds(
-        timestamp=datetime.now(tz=timezone.utc),
-        inclusion_bounds=None,
-        exclusion_bounds=None,
-    )
     assert (
-        tester.algorithm.calculate_target_power(components, None, no_bounds)
+        tester.algorithm.calculate_target_power(
+            components, None, _base_types.no_system_bounds()
+        )
         == Power.zero()
     )
+
+    # The target power comes back with the bounds, without a new proposal.
+    assert tester.algorithm.calculate_target_power(
+        components, None, _system_bounds(-100.0, 0.0)
+    ) == Power.from_watts(expected)
+
+
+async def test_matryoshka_no_system_bounds_first_proposal() -> None:
+    """A first proposal without system bounds isn't applied when they are back."""
+    components = frozenset({ComponentId(2)})
+    tester = StatefulTester(
+        components, _base_types.no_system_bounds(), DefaultPower.MIN
+    )
+
+    tester.tgt_power(priority=5, power=-50.0, bounds=(None, None), expected=None)
+    assert (
+        tester.algorithm.calculate_target_power(
+            components, None, _system_bounds(-100.0, 0.0)
+        )
+        is None
+    )
+
+
+async def test_matryoshka_no_system_bounds_withdrawal() -> None:
+    """A withdrawal while there are no system bounds sends no default power."""
+    components = frozenset({ComponentId(2)})
+    bounds = _system_bounds(-100.0, 0.0)
+    tester = StatefulTester(components, bounds, DefaultPower.MIN)
+    tester.tgt_power(priority=5, power=-50.0, bounds=(None, None), expected=-50.0)
+
+    tester.set_system_bounds(_base_types.no_system_bounds())
+    tester.tgt_power(priority=5, power=None, bounds=(None, None), expected=None)
+    assert tester.algorithm.calculate_target_power(components, None, bounds) is None
 
 
 async def test_matryoshka_ignored_proposal_warning(

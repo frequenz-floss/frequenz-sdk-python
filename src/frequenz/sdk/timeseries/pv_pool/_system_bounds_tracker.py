@@ -18,7 +18,7 @@ from ...microgrid._power_distributing._component_status import ComponentPoolStat
 from ...microgrid._power_distributing._unreachable_power import (
     UnreachablePowerTracker,
 )
-from .._base_types import Sample, SystemBounds
+from .._base_types import Sample, SystemBounds, no_system_bounds
 from ..component_pool._system_bounds import aggregate_system_bounds
 
 
@@ -32,7 +32,9 @@ class PVSystemBoundsTracker(BackgroundService):
     The power measured on the PV inverters that aren't usable is added to the inclusion
     bounds, because the power distributor subtracts it from the target power.
 
-    The system bounds are sent to the `bounds_sender` whenever they change.
+    The system bounds are sent to the `bounds_sender` whenever they change.  When no
+    usable PV inverter has data any more, one `SystemBounds` is sent with its inclusion
+    and exclusion bounds set to `None`.
     """
 
     def __init__(
@@ -55,7 +57,8 @@ class PVSystemBoundsTracker(BackgroundService):
         self._status_receiver = status_receiver
         self._bounds_sender = bounds_sender
         self._latest_component_data: dict[ComponentId, InverterData] = {}
-        self._last_sent_bounds: SystemBounds | None = None
+        # Starting without bounds means that nothing is sent before the first bounds.
+        self._last_sent_bounds = no_system_bounds()
         self._usable_ids: abc.Set[ComponentId] = frozenset()
         self._unreachable_power = UnreachablePowerTracker(
             component_ids, connection_manager.get().component_graph.pv_formula
@@ -70,13 +73,8 @@ class PVSystemBoundsTracker(BackgroundService):
         bounds = aggregate_system_bounds(
             self._latest_component_data, self._usable_ids, self._unreachable_power.power
         )
-        if bounds is None:
-            return
-        if (
-            self._last_sent_bounds is None
-            or self._last_sent_bounds.inclusion_bounds != bounds.inclusion_bounds
-            or self._last_sent_bounds.exclusion_bounds != bounds.exclusion_bounds
-        ):
+        # The comparison ignores the timestamps.
+        if bounds != self._last_sent_bounds:
             self._last_sent_bounds = bounds
             await self._bounds_sender.send(bounds)
 

@@ -10,7 +10,7 @@ from typing import Protocol
 from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.quantities import Power
 
-from .._base_types import Bounds, SystemBounds
+from .._base_types import Bounds, SystemBounds, no_system_bounds
 
 
 class ComponentBoundsData(Protocol):
@@ -41,7 +41,7 @@ def aggregate_system_bounds(
     latest_data: abc.Mapping[ComponentId, ComponentBoundsData],
     usable_ids: abc.Set[ComponentId],
     unreachable_power: Power | None,
-) -> SystemBounds | None:
+) -> SystemBounds:
     """Sum usable components' bounds; add unreachable power to the inclusion bounds.
 
     The unreachable power is the power measured on the components that aren't usable.
@@ -57,11 +57,12 @@ def aggregate_system_bounds(
             that every component is usable.
 
     Returns:
-        The system bounds, or `None` if no usable component has data.
+        The system bounds.  If no usable component has data, the inclusion and
+            exclusion bounds are `None`.
     """
     usable_data = [data for cid, data in latest_data.items() if cid in usable_ids]
     if not usable_data:
-        return None
+        return no_system_bounds()
     shift = unreachable_power if unreachable_power is not None else Power.zero()
 
     def total(bound: abc.Callable[[ComponentBoundsData], float]) -> Power:

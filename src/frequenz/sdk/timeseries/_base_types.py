@@ -211,6 +211,9 @@ class SystemBounds:
     This is the range within which power requests would be allowed by the pool.
     It can be shifted by the power measured on the components of the pool that
     aren't working.
+
+    `None` means that no bounds are known, so no power can be requested, for example
+    because no component is usable.
     """
 
     exclusion_bounds: Bounds[Power] | None
@@ -219,6 +222,8 @@ class SystemBounds:
     This is the range within which power requests are NOT allowed by the pool.  It
     isn't shifted by the power measured on the components that aren't working, so
     it can be partly or fully outside the inclusion bounds.
+
+    It is `None` when the inclusion bounds are `None`.
     """
 
     def __contains__(self, item: Power) -> bool:
