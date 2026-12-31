@@ -253,7 +253,7 @@ async def test_profiler_calculate_np() -> None:
         result = np.average(reshaped[:, :window_size], axis=0)
         assert np.allclose(result, np.array([1.5, 2.25]))
 
-    data = np.array([2, 2, 1, 1, 2])
+    data = np.array([2.0, 2.0, 1.0, 1.0, 2.0])
     async with init_feature_extractor_no_data(5) as feature_extractor:
         reshaped = (
             feature_extractor._reshape_np_array(  # pylint: disable=protected-access
