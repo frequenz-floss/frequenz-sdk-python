@@ -9,13 +9,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from frequenz.channels import (
-    Broadcast,
     LatestValueCache,
     Sender,
     merge,
     select,
     selected_from,
 )
+from frequenz.channels.event import Event
 from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.client.microgrid.component import EvCharger
 from frequenz.quantities import Power, Voltage
@@ -77,9 +77,13 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             max_blocking_duration=timedelta(seconds=30.0),
             component_status_tracker_type=EVChargerStatusTracker,
         )
-        self._target_power_channel = Broadcast[Request](name="target_power")
-        self._target_power_tx = self._target_power_channel.new_sender()
         self._task: asyncio.Task[None] | None = None
+        self._waiting_requests: dict[frozenset[ComponentId], Request] = {}
+        """The newest unhandled request for each set of EV chargers, next one first."""
+
+        self._new_request_event = Event(name="new_request")
+        """Set when there are waiting requests."""
+
         self._active_requests: dict[ComponentId, Request] = {}
         """The request that each EV charger gets its power from.
 
@@ -106,8 +110,23 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         Args:
             request: Request to get the distribution for.
         """
-        if self._ev_charger_ids:
-            await self._target_power_tx.send(request)
+        if not self._ev_charger_ids:
+            return
+        component_ids = frozenset(request.component_ids)
+        if (replaced := self._waiting_requests.get(component_ids)) is not None:
+            _logger.debug("Waiting request %s replaced with %s", replaced, request)
+        # A newer request for the same EV chargers keeps the position of the waiting one,
+        # so that frequent requests for one set don't hold up the others.  But it goes to
+        # the end when a request that shares some of its EV chargers is waiting, because
+        # the one that is handled last wins.
+        if any(
+            not component_ids.isdisjoint(waiting_ids)
+            for waiting_ids in self._waiting_requests
+            if waiting_ids != component_ids
+        ):
+            self._waiting_requests.pop(component_ids, None)
+        self._waiting_requests[component_ids] = request
+        self._new_request_event.set()
 
     @override
     async def stop(self) -> None:
@@ -286,8 +305,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         ev_charger_data_rx = merge(
             *(EVChargerData.subscribe(api, evc_id) for evc_id in self._ev_charger_ids)
         )
-        target_power_rx = self._target_power_channel.new_receiver()
-        async for selected in select(ev_charger_data_rx, target_power_rx):
+        async for selected in select(ev_charger_data_rx, self._new_request_event):
             target_power_changes = {}
             now = datetime.now(tz=timezone.utc)
             request: Request | None = None
@@ -319,8 +337,10 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
                     target_power_changes = self._act_on_new_data(evc_data)
                     self._evc_states.get(evc_data.component_id).update_state(evc_data)
 
-            elif selected_from(selected, target_power_rx):
-                request = selected.message
+            elif selected_from(selected, self._new_request_event):
+                request = self._waiting_requests.pop(next(iter(self._waiting_requests)))
+                if self._waiting_requests:
+                    self._new_request_event.set()
                 target_power_changes = self._act_on_new_request(request)
 
             if target_power_changes:

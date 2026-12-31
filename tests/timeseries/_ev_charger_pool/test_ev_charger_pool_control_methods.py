@@ -23,6 +23,9 @@ from frequenz.sdk import microgrid
 from frequenz.sdk.microgrid import _power_distributing
 from frequenz.sdk.microgrid._data_pipeline import _DataPipeline
 from frequenz.sdk.microgrid._power_distributing import ComponentPoolStatus
+from frequenz.sdk.microgrid._power_distributing._component_managers import (
+    EVChargerManager,
+)
 from frequenz.sdk.microgrid._power_distributing._component_pool_status_tracker import (
     ComponentPoolStatusTracker,
 )
@@ -420,6 +423,76 @@ class TestEVChargerPoolControl:
         set_power.reset_mock()
         await self._wait_for_reallocations(fake_time)
         set_power.assert_not_called()
+
+    async def test_slow_charger_does_not_lose_requests_of_other_pools(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """A request isn't lost when another pool sends many while an API call is slow."""
+        evc_ids = mocks.microgrid.evc_ids
+        set_power, (slow, other) = await self._start_pools(
+            mocks,
+            mocker,
+            {evc_ids[0]},
+            {evc_ids[1]},
+            active_powers=(8000.0, 8000.0, 0.0, 0.0),
+        )
+        await asyncio.sleep(0.15)
+        set_power.reset_mock()
+
+        async def set_power_slowly(component_id: ComponentId, _power: float) -> None:
+            if component_id == evc_ids[0]:
+                await asyncio.sleep(3.0)
+
+        set_power.side_effect = set_power_slowly
+
+        async def propose_often() -> None:
+            for _ in range(60):
+                await slow.propose_power(Power.from_watts(1000.0))
+                await asyncio.sleep(0.01)
+
+        await propose_often()
+        await other.propose_power(Power.from_watts(4500.0))
+        await propose_often()
+        await asyncio.sleep(20.0)
+        # 6 A on each of the three phases is the least that a car charges with.
+        assert self._last_powers(set_power)[evc_ids[1]] == pytest.approx(
+            3 * 6.0 * 220.0
+        )
+
+    async def test_waiting_requests_are_handled_in_order(
+        self, mocks: _Mocks, mocker: MockerFixture
+    ) -> None:
+        """Each set of chargers keeps its turn, and the last overlapping request wins."""
+        first_id, second_id, third_id = mocks.microgrid.evc_ids[:3]
+        await self._start_pools(mocks, mocker, {third_id})
+        data_pipeline = cast(_DataPipeline, microgrid._data_pipeline._DATA_PIPELINE)
+        actor = data_pipeline._ev_power_wrapper._power_distributing_actor
+        assert actor is not None
+        manager = actor._component_manager
+        assert isinstance(manager, EVChargerManager)
+
+        async def request(power: float, *component_ids: ComponentId) -> None:
+            await manager.distribute_power(
+                _power_distributing.Request(Power.from_watts(power), {*component_ids})
+            )
+
+        # Without shared chargers, a newer request keeps the position of the older one.
+        await request(5000.0, first_id)
+        await request(6000.0, third_id)
+        await request(7000.0, first_id)
+        assert list(manager._waiting_requests) == [{first_id}, {third_id}]
+        assert manager._waiting_requests[frozenset({first_id})].power == (
+            Power.from_watts(7000.0)
+        )
+
+        await request(8000.0, first_id, second_id)
+        await request(9000.0, first_id)
+        await asyncio.sleep(0.1)
+        assert not manager._waiting_requests
+        assert {
+            component_id: active.power.as_watts()
+            for component_id, active in manager._active_requests.items()
+        } == {first_id: 9000.0, third_id: 6000.0}
 
     async def test_failure_before_the_first_request(
         self,
