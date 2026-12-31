@@ -722,6 +722,9 @@ def new_ev_charger_pool(
         It is recommended to reuse the same instance of the `EVChargerPool` within the
         same actor, unless they are managing different sets of EV chargers.
 
+        Pools with different sets of EV chargers can only have proposals at the same
+        time if they don't share any EV chargers.
+
         In deployments with multiple actors managing the same set of EV chargers, it is
         recommended to use different priorities to distinguish between them.  If not,
         a random prioritization will be imposed on them to resolve conflicts, which may
