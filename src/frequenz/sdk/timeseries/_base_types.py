@@ -7,7 +7,7 @@ import dataclasses
 import functools
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Generic, Protocol, Self, TypeVar, cast, overload
 
 from frequenz.quantities import Power, Quantity
@@ -236,3 +236,12 @@ class SystemBounds:
         if self.exclusion_bounds and item in self.exclusion_bounds:
             return False
         return True
+
+
+def no_system_bounds() -> SystemBounds:
+    """Return system bounds that allow no power: both of them are `None`."""
+    return SystemBounds(
+        timestamp=datetime.now(tz=timezone.utc),
+        inclusion_bounds=None,
+        exclusion_bounds=None,
+    )
