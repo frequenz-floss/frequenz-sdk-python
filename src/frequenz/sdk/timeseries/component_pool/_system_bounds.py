@@ -7,6 +7,7 @@ from collections import abc
 from datetime import datetime
 from typing import Protocol
 
+from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.quantities import Power
 
 from .._base_types import Bounds, SystemBounds
@@ -37,33 +38,37 @@ class ComponentBoundsData(Protocol):
 
 
 def aggregate_system_bounds(
-    working_data: abc.Collection[ComponentBoundsData],
+    latest_data: abc.Mapping[ComponentId, ComponentBoundsData],
+    usable_ids: abc.Set[ComponentId],
     unreachable_power: Power | None,
 ) -> SystemBounds | None:
-    """Sum the working components' bounds; shift inclusion bounds by unreachable power.
+    """Sum usable components' bounds; add unreachable power to the inclusion bounds.
 
-    The inclusion bounds are shifted by the power measured on the components that
-    aren't working.  They can still produce or consume power, for example at their
-    last command, and the power distributor subtracts their measured power from the
-    target power, so the bounds must include it.
+    The unreachable power is the power measured on the components that aren't usable.
+    They can still produce or consume power, for example at their last command, and the
+    power distributor subtracts their measured power from the target power, so the
+    inclusion bounds must include it.
 
     Args:
-        working_data: The latest data of the working components.
+        latest_data: The latest data of the components, usable or not.
+        usable_ids: The components whose bounds are added up.
         unreachable_power: The power measured on the components that aren't
-            working, or `None` if there is none.
+            usable.  `None` counts as zero.  It means that the power isn't known, or
+            that every component is usable.
 
     Returns:
-        The system bounds, or `None` if there is no data from a working component.
+        The system bounds, or `None` if no usable component has data.
     """
-    if not working_data:
+    usable_data = [data for cid, data in latest_data.items() if cid in usable_ids]
+    if not usable_data:
         return None
     shift = unreachable_power if unreachable_power is not None else Power.zero()
 
     def total(bound: abc.Callable[[ComponentBoundsData], float]) -> Power:
-        return Power.from_watts(sum(bound(data) for data in working_data))
+        return Power.from_watts(sum(bound(data) for data in usable_data))
 
     return SystemBounds(
-        timestamp=max(data.timestamp for data in working_data),
+        timestamp=max(data.timestamp for data in usable_data),
         inclusion_bounds=Bounds(
             lower=total(lambda data: data.active_power_inclusion_lower_bound) + shift,
             upper=total(lambda data: data.active_power_inclusion_upper_bound) + shift,

@@ -25,12 +25,12 @@ from ..component_pool._system_bounds import aggregate_system_bounds
 class SteamBoilerSystemBoundsTracker(BackgroundService):
     """Track the system bounds for steam boilers.
 
-    System bounds are the aggregate bounds for the steam boilers in the pool that are
-    in a working state.  They are calculated from the individual bounds received from
-    the microgrid API.
+    System bounds are the aggregate bounds for the usable steam boilers in the pool,
+    which are the ones that are working or uncertain.  They are calculated from the
+    individual bounds received from the microgrid API.
 
-    The inclusion bounds are shifted by the power measured on the steam boilers that
-    aren't working, because the power distributor subtracts it from the target power.
+    The power measured on the steam boilers that aren't usable is added to the inclusion
+    bounds, because the power distributor subtracts it from the target power.
 
     The system bounds are sent to the `bounds_sender` whenever they change.
     """
@@ -56,7 +56,7 @@ class SteamBoilerSystemBoundsTracker(BackgroundService):
         self._bounds_sender = bounds_sender
         self._latest_component_data: dict[ComponentId, SteamBoilerData] = {}
         self._last_sent_bounds: SystemBounds | None = None
-        self._component_pool_status = ComponentPoolStatus(set(), set())
+        self._usable_ids: abc.Set[ComponentId] = frozenset()
         self._unreachable_power = UnreachablePowerTracker(
             component_ids, connection_manager.get().component_graph.steam_boiler_formula
         )
@@ -68,7 +68,7 @@ class SteamBoilerSystemBoundsTracker(BackgroundService):
     async def _send_bounds(self) -> None:
         """Calculate and send the aggregate system bounds if they have changed."""
         bounds = aggregate_system_bounds(
-            self._latest_component_data.values(), self._unreachable_power.power
+            self._latest_component_data, self._usable_ids, self._unreachable_power.power
         )
         if bounds is None:
             return
@@ -96,39 +96,25 @@ class SteamBoilerSystemBoundsTracker(BackgroundService):
         finally:
             await self._unreachable_power.stop()
 
-    async def _apply_status(self) -> None:
-        """Track the power of components that aren't usable, and drop their data.
-
-        A component is usable when it is working or uncertain.
-        """
-        status = self._component_pool_status
-        usable = status.working | status.uncertain
-        for comp_id in self._latest_component_data.keys() - usable:
-            del self._latest_component_data[comp_id]
-        await self._unreachable_power.update(usable)
-
     async def _track(
         self,
         steam_boiler_data_rx: Receiver[SteamBoilerData],
         unreachable_power_rx: Receiver[Sample[Power]],
     ) -> None:
-        # The status is kept when the tracker restarts after an error.
-        await self._apply_status()
+        # The usable components are kept when the tracker restarts after an error.
+        await self._unreachable_power.update(self._usable_ids)
         status_rx = self._status_receiver
         async for selected in select(
             status_rx, steam_boiler_data_rx, unreachable_power_rx
         ):
             if selected_from(selected, status_rx):
-                self._component_pool_status = selected.message
-                await self._apply_status()
+                pool_status = selected.message
+                self._usable_ids = pool_status.working | pool_status.uncertain
+                await self._unreachable_power.update(self._usable_ids)
             elif selected_from(selected, steam_boiler_data_rx):
+                # Data of components that aren't usable is kept too, so that their
+                # bounds count as soon as they are usable again.
                 data = selected.message
-                comp_id = data.component_id
-                if (
-                    comp_id not in self._component_pool_status.working
-                    and comp_id not in self._component_pool_status.uncertain
-                ):
-                    continue
                 self._latest_component_data[data.component_id] = data
             elif selected_from(selected, unreachable_power_rx):
                 pass  # Only the bounds need to be recalculated.
