@@ -9,13 +9,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from frequenz.channels import (
-    Broadcast,
     LatestValueCache,
     Sender,
     merge,
     select,
     selected_from,
 )
+from frequenz.channels.event import Event
 from frequenz.client.common.microgrid.components import ComponentId
 from frequenz.client.microgrid.component import EvCharger
 from frequenz.quantities import Power, Voltage
@@ -77,11 +77,19 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             max_blocking_duration=timedelta(seconds=30.0),
             component_status_tracker_type=EVChargerStatusTracker,
         )
-        self._target_power = Power.zero()
-        self._target_power_channel = Broadcast[Request](name="target_power")
-        self._target_power_tx = self._target_power_channel.new_sender()
         self._task: asyncio.Task[None] | None = None
-        self._latest_request: Request = Request(Power.zero(), set())
+        self._waiting_requests: dict[frozenset[ComponentId], Request] = {}
+        """The newest unhandled request for each set of EV chargers, next one first."""
+
+        self._new_request_event = Event(name="new_request")
+        """Set when there are waiting requests."""
+
+        self._active_requests: dict[ComponentId, Request] = {}
+        """The request that each EV charger gets its power from.
+
+        An EV charger has none before the first request for it.  It also has none after
+        its request was replaced by a newer one that doesn't include it.
+        """
 
     @override
     def component_ids(self) -> collections.abc.Set[ComponentId]:
@@ -102,8 +110,23 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         Args:
             request: Request to get the distribution for.
         """
-        if self._ev_charger_ids:
-            await self._target_power_tx.send(request)
+        if not self._ev_charger_ids:
+            return
+        component_ids = frozenset(request.component_ids)
+        if (replaced := self._waiting_requests.get(component_ids)) is not None:
+            _logger.debug("Waiting request %s replaced with %s", replaced, request)
+        # A newer request for the same EV chargers keeps the position of the waiting one,
+        # so that frequent requests for one set don't hold up the others.  But it goes to
+        # the end when a request that shares some of its EV chargers is waiting, because
+        # the one that is handled last wins.
+        if any(
+            not component_ids.isdisjoint(waiting_ids)
+            for waiting_ids in self._waiting_requests
+            if waiting_ids != component_ids
+        ):
+            self._waiting_requests.pop(component_ids, None)
+        self._waiting_requests[component_ids] = request
+        self._new_request_event.set()
 
     @override
     async def stop(self) -> None:
@@ -120,6 +143,23 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             )
         }
 
+    def _unallocated_power(self, component_id: ComponentId) -> Power:
+        """Return the power of an EV charger's request that is not allocated yet.
+
+        Args:
+            component_id: The ID of the EV charger.
+
+        Returns:
+            The power of the request, minus the power allocated to all EV chargers in it.
+                It is negative when more is allocated than requested, and zero without a
+                request.
+        """
+        if (request := self._active_requests.get(component_id)) is None:
+            return Power.zero()
+        return request.power - self._evc_states.get_total_allocated_power(
+            request.component_ids
+        )
+
     def _allocate_new_ev(self, component_id: ComponentId) -> dict[ComponentId, Power]:
         """Allocate power to a newly connected EV charger.
 
@@ -129,9 +169,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         Returns:
             A dictionary containing updated power allocations for the EV chargers.
         """
-        available_power = (
-            self._target_power - self._evc_states.get_total_allocated_power()
-        )
+        available_power = self._unallocated_power(component_id)
         voltage = self._voltage_cache.get().min()
         if voltage is None:
             _logger.warning(
@@ -198,10 +236,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             evc.last_data.active_power_inclusion_upper_bound
             - evc.last_allocation.as_watts()
         )
-        available_power = (
-            self._target_power - self._evc_states.get_total_allocated_power()
-        )
-        allottable_power = min(allottable_power, available_power)
+        allottable_power = min(allottable_power, self._unallocated_power(component_id))
 
         if (
             is_close_to_zero(allottable_power.as_watts())
@@ -221,20 +256,63 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         )
         return {component_id: target_power}
 
+    def _act_on_new_request(self, request: Request) -> dict[ComponentId, Power]:
+        """Store a new request, and lower power limits if its EV chargers have too much.
+
+        They have too much when they use more than the requested power together, or when
+        more than that is allocated to them.
+
+        Args:
+            request: The new request.
+
+        Returns:
+            The new power limits of the EV chargers that have to change.
+        """
+        component_ids = request.component_ids
+        target_power = request.power
+        _logger.debug(
+            "New target power for %s: %s", sorted(component_ids), target_power
+        )
+        # Each older request that shares a charger is dropped for all its chargers.
+        # Otherwise the power of the shared charger would count in both requests.
+        self._active_requests = {
+            component_id: other
+            for component_id, other in self._active_requests.items()
+            if component_ids.isdisjoint(other.component_ids)
+        } | dict.fromkeys(component_ids, request)
+        used_power = self._evc_states.get_total_used_power(component_ids)
+        allocated_power = self._evc_states.get_total_allocated_power(component_ids)
+        changes: dict[ComponentId, Power] = {}
+        if target_power < used_power:
+            diff_power = used_power - target_power
+            changes = self._throttle_ev_chargers(component_ids, diff_power)
+            _logger.warning(
+                "Throttling EV chargers %s by %s-%s=%s: %s",
+                sorted(component_ids),
+                used_power,
+                target_power,
+                diff_power,
+                changes,
+            )
+        elif target_power < allocated_power:
+            diff_power = allocated_power - target_power
+            changes = self._deallocate_unused_power(component_ids, diff_power)
+        return changes
+
     async def _run(self) -> None:  # pylint: disable=too-many-locals
         """Run the main event loop of the EV charger manager."""
         api = connection_manager.get().api_client
         ev_charger_data_rx = merge(
             *(EVChargerData.subscribe(api, evc_id) for evc_id in self._ev_charger_ids)
         )
-        target_power_rx = self._target_power_channel.new_receiver()
-        latest_target_powers: dict[ComponentId, Power] = {}
-        async for selected in select(ev_charger_data_rx, target_power_rx):
+        async for selected in select(ev_charger_data_rx, self._new_request_event):
             target_power_changes = {}
             now = datetime.now(tz=timezone.utc)
+            request: Request | None = None
 
             if selected_from(selected, ev_charger_data_rx):
                 evc_data = selected.message
+                request = self._active_requests.get(evc_data.component_id)
                 # If a new ev charger is added, add it to the state tracker, with
                 # now as the last reallocation time and last charging time.
                 #
@@ -259,25 +337,11 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
                     target_power_changes = self._act_on_new_data(evc_data)
                     self._evc_states.get(evc_data.component_id).update_state(evc_data)
 
-            elif selected_from(selected, target_power_rx):
-                self._latest_request = selected.message
-                self._target_power = selected.message.power
-                _logger.debug("New target power: %s", self._target_power)
-                used_power = self._evc_states.get_ev_total_used_power()
-                allocated_power = self._evc_states.get_total_allocated_power()
-                if self._target_power < used_power:
-                    diff_power = used_power - self._target_power
-                    target_power_changes = self._throttle_ev_chargers(diff_power)
-                    _logger.warning(
-                        "Throttling EV chargers by %s-%s=%s: %s",
-                        used_power,
-                        self._target_power,
-                        diff_power,
-                        target_power_changes,
-                    )
-                elif self._target_power < allocated_power:
-                    diff_power = allocated_power - self._target_power
-                    target_power_changes = self._deallocate_unused_power(diff_power)
+            elif selected_from(selected, self._new_request_event):
+                request = self._waiting_requests.pop(next(iter(self._waiting_requests)))
+                if self._waiting_requests:
+                    self._new_request_event.set()
+                target_power_changes = self._act_on_new_request(request)
 
             if target_power_changes:
                 _logger.debug("Setting power to EV chargers: %s", target_power_changes)
@@ -286,31 +350,36 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             for component_id, power in target_power_changes.items():
                 self._evc_states.get(component_id).update_last_allocation(power, now)
 
-            latest_target_powers.update(target_power_changes)
+            # A charger without a request can only be set to 0 W: when its first data
+            # comes, or when its EV is unplugged.  No pool waits for that result.
+            request_or_zero = request or Request(
+                Power.zero(), set(target_power_changes)
+            )
             result = await _set_component_power(
-                request=self._latest_request,
-                target_power=self._target_power,
+                request=request_or_zero,
+                target_power=request_or_zero.power,
                 allocations=target_power_changes,
                 api_request_timeout=self._api_power_request_timeout,
                 remaining_power=Power.zero(),
                 component_category="EV charger",
             )
-            await self._results_sender.send(result)
+            if request is not None:
+                await self._results_sender.send(result)
 
     def _deallocate_unused_power(
-        self, to_deallocate: Power
+        self, component_ids: collections.abc.Set[ComponentId], to_deallocate: Power
     ) -> dict[ComponentId, Power]:
-        """Reduce the power allocated to the EV chargers to meet the target power.
+        """Lower the power limits of EV chargers that don't use all of their power.
 
         This prioritizes reducing power to EV chargers that aren't consuming the
         allocated power.
 
         Args:
-            to_deallocate: The amount of power to reduce the total allocated power by.
+            component_ids: The component IDs of the EV chargers.
+            to_deallocate: The amount of power to reduce their total allocated power by.
 
         Returns:
-            A list of new (reduced) charging current limits for a subset of ev
-                chargers, required to bring down the consumption by the given value.
+            The new power limits of the EV chargers that have to change.
         """
         voltage = self._voltage_cache.get().min()
         if voltage is None:
@@ -320,7 +389,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
             return {}
         min_power = voltage * self._config.min_current * 3.0
 
-        evc_list = list(self._evc_states.values())
+        evc_list = self._evc_states.get_known(component_ids)
         evc_list.sort(key=lambda st: st.last_allocation - st.power, reverse=True)
 
         deallocated_power = Power.zero()
@@ -342,9 +411,10 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
 
     def _throttle_ev_chargers(  # pylint: disable=too-many-locals
         self,
+        component_ids: collections.abc.Set[ComponentId],
         throttle_by: Power,
     ) -> dict[ComponentId, Power]:
-        """Reduce EV charging power to meet the target power.
+        """Lower the power limits of EV chargers that together use too much power.
 
         This targets EV chargers that are currently consuming the most.
 
@@ -353,11 +423,11 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         throttling is done by reducing the power to 0.
 
         Args:
-            throttle_by: The amount of power to reduce the total EV charging power by.
+            component_ids: The component IDs of the EV chargers.
+            throttle_by: The amount of power to reduce their total used power by.
 
         Returns:
-            A list of new (reduced) charging current limits for a subset of ev
-                chargers, required to bring down the consumption by the given value.
+            The new power limits of the EV chargers that have to change.
         """
         min_power = Power.zero()
         voltage = self._voltage_cache.get().min()
@@ -368,7 +438,7 @@ class EVChargerManager(ComponentManager):  # pylint: disable=abstract-method
         else:
             min_power = voltage * self._config.min_current * 3.0
 
-        evc_list = list(self._evc_states.values())
+        evc_list = self._evc_states.get_known(component_ids)
         evc_list.sort(key=lambda st: (st.power, st.last_allocation), reverse=True)
 
         level1_throttling_count = 0
