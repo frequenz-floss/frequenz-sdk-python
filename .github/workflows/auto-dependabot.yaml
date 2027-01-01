@@ -29,7 +29,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.FREQUENZ_AUTO_DEPENDABOT_APP_ID }}
           private-key: ${{ secrets.FREQUENZ_AUTO_DEPENDABOT_APP_PRIVATE_KEY }}
@@ -41,7 +41,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Auto-merge Dependabot PR
-        uses: frequenz-floss/dependabot-auto-approve@2a24095b8c0e6c27a75668b5808d5b7f7e72b06e # v1.6.0
+        uses: frequenz-floss/dependabot-auto-approve@d5d78d057ba2a3a572fe99eae90d8159c0387baf # v1.6.1
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           dependency-type: 'all'

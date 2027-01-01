@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Run nox
-        uses: frequenz-floss/gh-action-nox@dff549a59033ed078a375a32b1f8f17beb7df690 # v1.1.2
+        uses: frequenz-floss/gh-action-nox@518f5155ebfbc0c30dc5313c9a9b75bef68002b9 # v1.1.3
         with:
           python-version: "3.11"
           nox-session: ci_checks_max
