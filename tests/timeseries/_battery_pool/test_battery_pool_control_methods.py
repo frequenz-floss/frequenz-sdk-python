@@ -29,6 +29,7 @@ from frequenz.sdk.timeseries.battery_pool.messages import BatteryPoolReport
 
 from ...utils.component_data_streamer import MockComponentDataStreamer
 from ...utils.component_data_wrapper import BatteryDataWrapper, InverterDataWrapper
+from ...utils.receive_timeout import Timeout, receive_timeout
 from ...utils.unreachable_power import UnreachablePowerFeeder
 from ..mock_microgrid import MockMicrogrid
 
@@ -57,10 +58,15 @@ class Mocks:
 # pylint: disable=redefined-outer-name
 
 
+# Every test runs with each power manager, except where a test sets
+# `allow_overlapping_pools` itself.
 @pytest.fixture
-async def mocks(mocker: MockerFixture) -> AsyncIterator[Mocks]:
+async def mocks(
+    mocker: MockerFixture, allow_overlapping_pools: bool
+) -> AsyncIterator[Mocks]:
     """Fixture for the mocks."""
-    mockgrid = MockMicrogrid()
+    # The power manager for overlapping pools measures the power of each bucket.
+    mockgrid = MockMicrogrid(num_namespaces=3)
     mockgrid.add_batteries(4)
     await mockgrid.start(mocker)
 
@@ -71,11 +77,13 @@ async def mocks(mocker: MockerFixture) -> AsyncIterator[Mocks]:
         dataclasses.replace(
             microgrid.EXAMPLE_RESAMPLER_CONFIG, resampling_period=timedelta(seconds=0.1)
         ),
+        allow_overlapping_pools=allow_overlapping_pools,
     )
     streamer = MockComponentDataStreamer(mockgrid.mock_client)
 
     dp = microgrid._data_pipeline._DATA_PIPELINE
     assert dp is not None
+    assert dp._battery_power_wrapper.allow_overlapping_pools is allow_overlapping_pools
 
     try:
         yield Mocks(
@@ -365,6 +373,121 @@ class TestBatteryPoolControl:
             mocker.call(inv_id, 500.0)
             for inv_id in mocks.microgrid.battery_inverter_ids[2:]
         ]
+
+    @pytest.mark.parametrize(
+        "allow_overlapping_pools", [False], ids=["default-pm"], indirect=True
+    )
+    async def test_nested_pool_gets_only_its_own_results(
+        self, mocks: Mocks, mocker: MockerFixture
+    ) -> None:
+        """With the default power manager, a pool gets no results of a smaller pool."""
+        await self._patch_battery_pool_status(mocks, mocker)
+        await self._init_data_for_batteries(mocks)
+        await self._init_data_for_inverters(mocks)
+
+        batteries = mocks.microgrid.battery_ids
+        outer = microgrid.new_battery_pool(priority=5, component_ids=set(batteries[:2]))
+        inner = microgrid.new_battery_pool(priority=5, component_ids=set(batteries[:1]))
+        outer_results = outer.power_distribution_results.new_receiver()
+        inner_results = inner.power_distribution_results.new_receiver()
+        await self._recv_reports_until(
+            inner.power_status.new_receiver(), lambda report: report.bounds is not None
+        )
+
+        await inner.propose_power(Power.from_watts(500.0))
+        async with asyncio.timeout(10.0):
+            result = await inner_results.receive()
+        assert result.request.component_ids == set(batteries[:1])
+        assert await receive_timeout(outer_results, timeout=0.2) is Timeout
+
+    @pytest.mark.parametrize(
+        "allow_overlapping_pools", [True], ids=["overlapping-pm"], indirect=True
+    )
+    async def test_overlapping_pools(  # pylint: disable=too-many-locals
+        self, mocks: Mocks, mocker: MockerFixture
+    ) -> None:
+        """Two battery pools that share batteries, at different priorities."""
+        set_power = cast(
+            AsyncMock,
+            microgrid.connection_manager.get().api_client.set_component_power_active,
+        )
+
+        await self._patch_battery_pool_status(mocks, mocker)
+        await self._init_data_for_batteries(mocks)
+        await self._init_data_for_inverters(mocks)
+
+        batteries = mocks.microgrid.battery_ids
+        inverters = mocks.microgrid.battery_inverter_ids
+        battery_pool_1 = microgrid.new_battery_pool(
+            priority=5, component_ids=set(batteries[:3])
+        )
+        bounds_1_rx = battery_pool_1.power_status.new_receiver()
+        battery_pool_2 = microgrid.new_battery_pool(
+            priority=1, component_ids=set(batteries[1:])
+        )
+        bounds_2_rx = battery_pool_2.power_status.new_receiver()
+        latest_dist_result_1 = LatestValueCache(
+            battery_pool_1.power_distribution_results.new_receiver()
+        )
+
+        await battery_pool_1.propose_power(Power.from_watts(1500.0))
+        await battery_pool_2.propose_power(Power.from_watts(1500.0))
+
+        # Both pools get their 1500 W, and the 3000 W are spread evenly over the four
+        # batteries.  Each pool controls three of them, so its target is 2250 W.
+        report_1 = await self._recv_reports_until(
+            bounds_1_rx,
+            lambda report: report.target_power is not None
+            and report.target_power.as_watts() == pytest.approx(2250.0),
+        )
+        assert report_1 is not None
+        assert report_1.allocated_power == Power.from_watts(1500.0)
+        report_2 = await self._recv_reports_until(
+            bounds_2_rx,
+            lambda report: report.target_power is not None
+            and report.target_power.as_watts() == pytest.approx(2250.0),
+        )
+        assert report_2 is not None
+        assert report_2.allocated_power == Power.from_watts(1500.0)
+        # The first pool's 1500 W can go entirely into the two shared batteries, or
+        # 1000 W of it into its own battery.  So it leaves -3500 W to 1500 W in the
+        # shared batteries, and the second pool's own battery adds -1000 W to 1000 W.
+        assert report_2.bounds is not None
+        assert report_2.bounds.lower == Power.from_watts(-4500.0)
+        assert report_2.bounds.upper == Power.from_watts(2500.0)
+
+        await asyncio.sleep(0.1)  # Wait for the power to be distributed.
+        latest = {call.args[0]: call.args[1] for call in set_power.call_args_list}
+        assert latest == {inverter: pytest.approx(750.0) for inverter in inverters[:4]}
+        # The first pool sees the results of its buckets.
+        assert latest_dist_result_1.has_value()
+        assert latest_dist_result_1.get().request.component_ids <= set(batteries[:3])
+
+    async def test_pool_of_existing_buckets_gets_a_report(
+        self, mocks: Mocks, mocker: MockerFixture
+    ) -> None:
+        """A new pool made of buckets that already have bounds gets a report."""
+        await self._patch_battery_pool_status(mocks, mocker)
+        await self._init_data_for_batteries(mocks)
+        await self._init_data_for_inverters(mocks)
+
+        batteries = mocks.microgrid.battery_ids
+        pool_1 = microgrid.new_battery_pool(
+            priority=5, component_ids=set(batteries[:2])
+        )
+        bounds_1_rx = pool_1.power_status.new_receiver()
+        pool_2 = microgrid.new_battery_pool(
+            priority=1, component_ids=set(batteries[2:])
+        )
+        bounds_2_rx = pool_2.power_status.new_receiver()
+        for bounds_rx in (bounds_1_rx, bounds_2_rx):
+            async with asyncio.timeout(10.0):
+                await bounds_rx.receive()
+
+        pool_3 = microgrid.new_battery_pool(priority=3, component_ids=set(batteries))
+        async with asyncio.timeout(10.0):
+            report = await pool_3.power_status.new_receiver().receive()
+        self._assert_report(report, power=None, lower=-4000.0, upper=4000.0)
 
     async def test_case_3(self, mocks: Mocks, mocker: MockerFixture) -> None:
         """Test case 3.

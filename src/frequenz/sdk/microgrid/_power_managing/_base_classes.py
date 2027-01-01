@@ -48,7 +48,19 @@ class _Report:
     """Current PowerManager report for a set of components."""
 
     target_power: Power | None
-    """The currently set power for the components."""
+    """The currently set power for the components.
+
+    When other pools share some of the components, this includes their power in the
+    shared components.
+    """
+
+    allocated_power: Power | None = None
+    """The part of the target power that comes from the actor's own proposal.
+
+    When other actors propose for the same pool with the same priority, it is the total
+    for all of them.  It is always `None` with the default power manager.
+    `ComponentPoolReport.allocated_power` has the details.
+    """
 
     _inclusion_bounds: timeseries.Bounds[Power] | None
     """The available inclusion bounds for the components, for the actor's priority.
@@ -177,7 +189,7 @@ class Proposal:
         two proposals are equal if they have the same priority and source ID, even
         if they have different power values or creation times.
 
-        This is so that there is only one active proposal for each actor in the bucket,
+        This is so that there is only one active proposal for each actor in a pool,
         and older proposals are replaced by newer ones.
 
         Args:

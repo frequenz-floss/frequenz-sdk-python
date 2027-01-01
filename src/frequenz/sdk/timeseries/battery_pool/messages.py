@@ -26,7 +26,11 @@ class BatteryPoolReport(ComponentPoolReport, typing.Protocol):
 
     @property
     def target_power(self) -> Power | None:
-        """The currently set power for the batteries."""
+        """The currently set power for the batteries.
+
+        When other pools share some of the batteries, this includes their power in the
+        shared ones.
+        """
 
     @property
     def bounds(self) -> Bounds[Power] | None:

@@ -4,6 +4,7 @@
 """User interface for requesting aggregated battery-inverter data."""
 
 import asyncio
+import functools
 import uuid
 from collections.abc import Awaitable, Set
 from datetime import timedelta
@@ -18,6 +19,9 @@ from ..._internal._asyncio import cancel_and_await
 from ..._internal._channels import ChannelRegistry, ReceiverFetcher
 from ...microgrid._data_sourcing import ComponentMetricRequest
 from ...microgrid._power_distributing import Result
+from ...microgrid._power_distributing._component_managers._battery_manager import (
+    _get_battery_inverter_mappings,
+)
 from ...microgrid._power_distributing._component_status import ComponentPoolStatus
 from ...microgrid._power_managing._base_classes import Proposal, ReportRequest
 from ..component_pool._component_pool_reference_store import ComponentPoolReferenceStore
@@ -48,6 +52,7 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
         power_distribution_results_fetcher: ReceiverFetcher[Result],
         min_update_interval: timedelta,
         component_ids: Set[ComponentId] | None = None,
+        allow_overlapping_pools: bool = False,
     ) -> None:
         """Create the class instance.
 
@@ -80,6 +85,8 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
             component_ids: An optional list of component_ids belonging to this pool.  If
                 None or empty, IDs of all components of the components type of this pool
                 in the microgrid will be fetched from the component graph.
+            allow_overlapping_pools: Whether the power manager for pools that share
+                components is used.
         """
         super().__init__(
             channel_registry=channel_registry,
@@ -89,6 +96,7 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
             power_manager_bounds_subs_sender=power_manager_bounds_subscription_sender,
             power_distribution_results_fetcher=power_distribution_results_fetcher,
             component_ids=component_ids,
+            allow_overlapping_pools=allow_overlapping_pools,
         )
 
         self._batteries = self.component_ids
@@ -102,6 +110,14 @@ class BatteryPoolReferenceStore(ComponentPoolReferenceStore):
             self._update_battery_status_task = asyncio.create_task(
                 self._update_battery_status(self.status_receiver)
             )
+
+    @functools.cached_property
+    def batteries_missing_from_pool(self) -> frozenset[ComponentId]:
+        """The batteries outside the pool that share an inverter with one inside it."""
+        groups = _get_battery_inverter_mappings(
+            self.component_ids, inv_bats=False, inv_invs=False
+        )["bat_bats"]
+        return frozenset().union(*groups.values()) - self.component_ids
 
     @staticmethod
     def get_component_class() -> Type[Component]:

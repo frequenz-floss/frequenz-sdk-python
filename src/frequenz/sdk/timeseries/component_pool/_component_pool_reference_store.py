@@ -22,7 +22,7 @@ from frequenz.sdk.timeseries._base_types import SystemBounds
 from frequenz.sdk.timeseries.formulas._formula_pool import FormulaPool
 
 
-class ComponentPoolReferenceStore(ABC):
+class ComponentPoolReferenceStore(ABC):  # pylint: disable=too-many-instance-attributes
     """Abstract base class for pool reference stores."""
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -35,6 +35,7 @@ class ComponentPoolReferenceStore(ABC):
         power_manager_bounds_subs_sender: Sender[ReportRequest],
         power_distribution_results_fetcher: ReceiverFetcher[Result],
         component_ids: abc.Set[ComponentId] | None = None,
+        allow_overlapping_pools: bool = False,
     ):
         """Initialize this instance.
 
@@ -54,6 +55,8 @@ class ComponentPoolReferenceStore(ABC):
             component_ids: An optional list of component_ids belonging to this pool.  If
                 None or empty, IDs of all components of the components type of this pool
                 in the microgrid will be fetched from the component graph.
+            allow_overlapping_pools: Whether the power manager for pools that share
+                components is used.
 
         Raises:
             ValueError: If any of the provided component_ids are not of correct type or
@@ -61,6 +64,8 @@ class ComponentPoolReferenceStore(ABC):
         """
         self.channel_registry = channel_registry
         self.resampler_subscription_sender = resampler_subscription_sender
+        self.allow_overlapping_pools = allow_overlapping_pools
+        """Whether the power manager for pools that share components is used."""
         self.status_receiver = status_receiver
         self.power_manager_requests_sender = power_manager_requests_sender
         self.power_manager_bounds_subs_sender = power_manager_bounds_subs_sender

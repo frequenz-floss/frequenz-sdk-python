@@ -100,3 +100,20 @@ def fake_time() -> Iterator[time_machine.Coordinates]:
     """Replace real time with a time machine that doesn't automatically tick."""
     with time_machine.travel(0, tick=False) as traveller:
         yield traveller
+
+
+@pytest.fixture(params=[False, True], ids=["default-pm", "overlapping-pm"])
+def allow_overlapping_pools(request: pytest.FixtureRequest) -> bool:
+    """Run a test with each power manager.
+
+    Tests and fixtures that take this pass it on, to use the power manager that it
+    selects.
+
+    Args:
+        request: The fixture request, with the parameter.
+
+    Returns:
+        Whether to use the power manager for pools that share components.
+    """
+    allowed: bool = request.param
+    return allowed

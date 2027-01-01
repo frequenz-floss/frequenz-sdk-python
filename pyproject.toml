@@ -35,6 +35,7 @@ dependencies = [
   "frequenz-channels >= 1.13.0, < 3.0.0",
   "frequenz-core >= 1.6.0, < 2",
   "frequenz-quantities[marshmallow] >= 1.0.0, < 2.0.0",
+  "highspy >= 1.11.0, < 2",
   "numpy >= 2.1.0, < 3",
   "typing_extensions >= 4.16.0, < 5",
   "marshmallow >= 3.19.0, < 5",

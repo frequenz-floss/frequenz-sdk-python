@@ -202,6 +202,120 @@ The final target power can be accessed using the receiver returned from the
 method available for all pools, which also streams the bounds that an actor
 should comply with, based on its priority.
 
+### Pools that share components
+
+By default, pools can't control power when they share only some of their
+components.  The power manager for pools that share components allows it for
+batteries.  It is experimental: to use it, pass `allow_overlapping_pools=True` to
+`microgrid.initialize()`.
+
+For now it is used only for batteries, with the `SHIFTING_MATRYOSHKA` algorithm.
+The other component categories keep using the default power manager.
+`microgrid.initialize()` raises a `ValueError` when the option is used with
+`PowerManagerAlgorithm.MATRYOSHKA`.
+
+For example, actor A can control batteries 1 and 2 while actor B controls batteries
+2 and 3.  The power manager splits the components into buckets.  A bucket is a set
+of components that belong to exactly the same pools, here `{1}`, `{2}` and `{3}`.
+Each bucket gets its own target power.  Only pools that propose power or use
+`power_status` count here, and they count until the application ends.
+
+The sections below describe how proposals for the same components work together.
+This section describes what is different when pools share only some components.
+
+#### How powers are combined
+
+The powers of the proposals add up.  From the highest priority down, each proposal
+gets the power closest to its own that is possible while the higher priorities keep
+theirs.  A lower priority can move the power of a higher one to other buckets,
+but it can't change how much power the higher one gets.
+
+For example, actor A has the higher priority, and actor B wants all the power that
+batteries 2 and 3 can take.  Then the power of actor A goes to battery 1, as far as
+it fits there.
+
+Where there is a choice, the power is split as evenly as possible, relative to
+what each bucket can take.
+
+Give the actors different priorities.  Between proposals with the same priority,
+the one with the greater source ID counts as the higher one.  The source ID starts
+with the `name` of the pool, or is random without a name.
+
+#### Bounds
+
+The bounds of a proposal apply to all of its pool's buckets together, not to each
+bucket.  They limit the power of the proposal together with those of the lower
+priorities.
+
+Bounds that are completely outside the range that the higher priorities leave are
+moved to the nearest edge of that range.  If the bounds of several proposals still
+leave no power for a lower priority, its proposal is not used, and a warning in the
+log names it.  The same happens to a proposal whose lower bound is above its upper
+bound.
+
+A proposal can charge some batteries and discharge others when the bounds need it.
+For example, batteries 1 and 2 can each take up to 100 kW in both directions, and a
+higher priority limits battery 1 to 30 kW to 60 kW.  Then a proposal of 0 W for both
+sets battery 1 to 30 kW and battery 2 to -30 kW.
+
+Exclusion bounds are applied last, and don't make some batteries charge others.
+For example, the same two batteries are in different buckets, and each has exclusion
+bounds of -10 kW to 10 kW.  Then a proposal of 4 kW for both sets them to 0 kW, not
+to 14 kW and -10 kW, and one of 6 kW sets one of them to 10 kW.
+
+Only the bounds of the batteries and those of the highest priority are more important
+than this rule.
+
+When exclusion bounds leave no way to keep all other powers and bounds, the lowest
+priorities give way first.  A warning in the log names the proposals whose bounds
+are not kept.  As with the default power manager, there is no warning when the
+proposals cover only one bucket.
+
+#### New pools and missing bounds
+
+A new pool can split the buckets of other pools.  All new buckets need bounds first,
+for which the power manager waits for up to 5 seconds.  Meanwhile, the other pools
+work as before.  The new pool gets no reports yet, and its proposals are used once
+the bounds are there.
+
+When more new pools come in that time, they all wait until each of them is ready, up
+to 5 seconds after the last one.
+
+A bucket with proposals gets 0 W while it has no bounds after that time, or while
+none of its components is usable.  The proposals then use the other buckets of their
+pools.
+
+Components that are not usable can keep running, for example at their last power.  When
+a bucket has no usable component, the power measured on it counts in the totals and
+bounds of its pools, so the other buckets make up for it whenever it changes.  They also
+do that when a proposal has only bounds, as far as it takes to keep these.  A proposal
+for a pool without any usable component sets no power, and its bounds are not used.
+
+There is one exception.  A component that sends data as usual, but whose power requests
+fail, counts as usable while no other component of its bucket works.  Then nothing makes
+up for the power that it doesn't follow.
+
+#### Reports
+
+The report from `power_status` is different from that of a single pool:
+
+ - The target power is for all of the pool's components, so it includes the power
+   that other pools set in the shared ones.  It also includes the power measured on
+   buckets without usable components, unless none of the pool's components is usable.
+ - `allocated_power` is the part that is set for the actor's own proposal.  It is
+   the power before exclusion bounds are applied, so it can differ from what is set.
+ - The bounds are what the higher priorities leave.  Other proposals with the same
+   priority are not counted.  A power within the bounds is not always set: a
+   proposal with the same priority can use the room first, and exclusion bounds can
+   move it.
+
+#### Batteries that share an inverter
+
+The batteries behind an inverter are controlled together.  With this power manager,
+a battery pool that has some, but not all, of the batteries behind an inverter can't
+control power.  Its `propose_power`, `propose_charge`, `propose_discharge` and
+`power_status` raise a `ValueError`.  Its metrics still work.
+
 ### Working with other actors to control Batteries
 
 This section describes the details of the power manager's reconciliation
@@ -375,7 +489,10 @@ calls `pool.propose_power(None)`, its proposal is dropped and the target power i
 recalculated and the component powers are updated.
 
 When all the proposals for a pool are withdrawn, the components get reset to their
-default powers immediately.  These are:
+default powers immediately.  With the power manager for pools that share components,
+components that another pool still has a proposal for get the power that the
+remaining proposals set.  A new pool that still waits for bounds doesn't count here.
+The default powers are:
 
 | component category | default power (according to Passive Sign Convention) |
 |--------------------|------------------------------------------------------|
@@ -418,7 +535,7 @@ from ._power_managing import PowerManagerAlgorithm
 from ._resampling_functions import latest_window_mean
 
 
-async def initialize(
+async def initialize(  # pylint: disable=too-many-arguments
     server_url: str,
     resampler_config: ResamplerConfig3 | ResamplerConfig2 | ResamplerConfig,
     *,
@@ -426,6 +543,7 @@ async def initialize(
     # pylint: disable-next: line-too-long
     battery_power_manager_algorithm: PowerManagerAlgorithm = PowerManagerAlgorithm.SHIFTING_MATRYOSHKA,  # noqa: E501
     component_graph_config: ComponentGraphConfig | None = None,
+    allow_overlapping_pools: bool = False,
 ) -> None:
     """Initialize the microgrid connection manager and the data pipeline.
 
@@ -457,7 +575,25 @@ async def initialize(
             (`prefer_meters_in_component_formulas`), or to set per-formula
             overrides through `FormulaOverrides`.  When `None`, the library's
             default configuration is used.
-    """
+        allow_overlapping_pools: Whether to use the power manager for pools that
+            share components, which is experimental.  It is used only for
+            batteries.  See the
+            [pools that share components][frequenz.sdk.microgrid--pools-that-share-components]
+            section.
+
+    Raises:
+        ValueError: If `allow_overlapping_pools` is used with
+            `PowerManagerAlgorithm.MATRYOSHKA`.
+    """  # noqa: E501
+    if (
+        allow_overlapping_pools
+        and battery_power_manager_algorithm
+        is not PowerManagerAlgorithm.SHIFTING_MATRYOSHKA
+    ):
+        raise ValueError(
+            "`allow_overlapping_pools` can't be used with "
+            f"{battery_power_manager_algorithm} yet."
+        )
     await connection_manager.initialize(
         server_url,
         component_graph_config=component_graph_config,
@@ -466,6 +602,7 @@ async def initialize(
         resampler_config,
         api_power_request_timeout=api_power_request_timeout,
         battery_power_manager_algorithm=battery_power_manager_algorithm,
+        allow_overlapping_pools=allow_overlapping_pools,
     )
 
 
